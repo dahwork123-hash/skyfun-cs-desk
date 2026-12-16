@@ -144,9 +144,12 @@ async function login(request, env) {
   const ip = request.headers.get("CF-Connecting-IP") || "local";
   const stub = desk(env);
   await stub.assertLoginAllowed(ip);
-  if (!safeEqual(String(body.password || ""), env.CONSOLE_PASSWORD)) {
+  const passwordOk = safeEqual(String(body.password || ""), env.CONSOLE_PASSWORD);
+  // Username check only applies once the CONSOLE_USERNAME secret is set.
+  const usernameOk = !env.CONSOLE_USERNAME || safeEqual(String(body.username || ""), env.CONSOLE_USERNAME);
+  if (!passwordOk || !usernameOk) {
     await stub.recordLoginFailure(ip);
-    return json({ error: "密碼不正確" }, 401, request);
+    return json({ error: env.CONSOLE_USERNAME ? "帳號或密碼不正確" : "密碼不正確" }, 401, request);
   }
   await stub.clearLoginFailures(ip);
   const token = await stub.createSession();

@@ -1,6 +1,6 @@
 const state = {
   token: localStorage.getItem("csToken") || "",
-  api: localStorage.getItem("csApi") || "",
+  api: "https://skyfun-cs-desk.jeff54317.workers.dev",
   scope: "公司件",
   status: "human",
   region: "all",
@@ -286,12 +286,10 @@ function tick() {
 
 $("loginForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  state.api = $("apiBase").value.trim().replace(/\/$/, "");
-  localStorage.setItem("csApi", state.api);
   $("loginError").hidden = false;
   $("loginError").textContent = "登入中…";
   try {
-    const data = await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
+    const data = await api("/api/login", { method: "POST", body: JSON.stringify({ username: $("username").value, password: $("password").value }) });
     state.token = data.token;
     localStorage.setItem("csToken", state.token);
     $("password").value = "";
@@ -464,11 +462,10 @@ $("settings").addEventListener("click", (event) => {
 $("agentName").addEventListener("change", () => localStorage.setItem("csAgent", agentName()));
 $("agentName").value = localStorage.getItem("csAgent") || "客服";
 
-$("apiBase").value = state.api;
 setInterval(tick, 1000);
 setInterval(() => { if (state.token) refresh().catch(() => {}); }, 3000);
 
-if (state.token && state.api) {
+if (state.token) {
   showApp();
   refresh().then(renderChat).catch((error) => showLogin(error.message));
 } else {
