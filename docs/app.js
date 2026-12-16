@@ -24,10 +24,10 @@ function esc(value) {
 
 function toast(text) {
   const node = $("toast");
+  node.hidden = false;
   node.textContent = text;
-  node.classList.add("show");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => node.classList.remove("show"), 2800);
+  toast.timer = setTimeout(() => { node.hidden = true; }, 2800);
 }
 
 function agentName() {
@@ -56,6 +56,7 @@ async function api(path, options = {}) {
 function showLogin(message = "") {
   $("login").hidden = false;
   $("app").hidden = true;
+  $("loginError").hidden = !message;
   $("loginError").textContent = message;
 }
 
@@ -74,13 +75,18 @@ function clock(at) {
 }
 
 function visual(thread) {
-  if (thread.status === "ai") return { cls: "status-ai", label: "AI 問答中", wait: "" };
-  if (thread.status === "normal") return { cls: "status-archive", label: "普通狀態", wait: "" };
-  if (thread.accepted) return { cls: "status-green", label: "已由專人接手", wait: "wait-green" };
+  if (thread.status === "ai") return { hue: "badge-info", label: "AI 問答中" };
+  if (thread.status === "normal") return { hue: "", label: "一般對話" };
+  if (thread.accepted) return { hue: "badge-success", label: "已由專人接手" };
   const seconds = thread.queuedAt ? (Date.now() - thread.queuedAt) / 1000 : 0;
-  if (seconds >= 300) return { cls: "status-red", label: "尚未接手", wait: "wait-red" };
-  if (seconds >= 180) return { cls: "status-yellow", label: "再次提醒", wait: "wait-yellow" };
-  return { cls: "status-normal", label: "等待接案", wait: "" };
+  if (seconds >= 300) return { hue: "badge-danger", label: "尚未接手" };
+  if (seconds >= 180) return { hue: "badge-warning", label: "再次提醒" };
+  return { hue: "", label: "等待接案" };
+}
+
+function statusBadge(thread) {
+  const look = visual(thread);
+  return `<span class="badge badge-dot ${look.hue}">${esc(look.label)}</span>`;
 }
 
 function visibleThreads() {
@@ -109,11 +115,12 @@ function renderCounts() {
   $("unreadBusiness").hidden = !business;
   $("unreadCompany").textContent = company;
   $("unreadBusiness").textContent = business;
-  $("scopeLabel").textContent = state.scope;
   const ready = state.flags.line && state.flags.grok;
-  $("liveBadge").textContent = ready ? "官方帳號與 Grok Bot 已接上" : "接線尚未完成";
-  $("linkDot").classList.toggle("on", Boolean(state.flags.line));
+  const live = $("liveBadge");
+  live.textContent = ready ? "官方帳號與 Grok Bot 已接上" : "接線尚未完成";
+  live.className = ready ? "badge badge-success badge-dot" : "badge badge-warning badge-dot";
   $("seedBtn").hidden = !state.flags.demo;
+  if ($("settings").open) $("modalBody").innerHTML = settingsHtml();
 }
 
 let listSignature = "";
@@ -122,17 +129,21 @@ function renderList() {
   const nextSignature = list.map((thread) => `${thread.id}:${thread.updatedAt}:${thread.unread}:${thread.status}:${thread.accepted}:${thread.lastText}:${state.selectedId === thread.id}`).join("|");
   if (nextSignature === listSignature) return;
   listSignature = nextSignature;
-  $("list").innerHTML = list.length ? list.map((thread) => {
-    const look = visual(thread);
-    const wait = thread.status === "human" && thread.queuedAt
-      ? `<span>本次等待：<b class="wait-time ${look.wait}" data-queued="${thread.queuedAt}">${formatWait(thread.queuedAt)}</b></span>`
-      : `<span>最後訊息：<b>${clock(thread.lastAt)}</b></span>`;
-    return `<article class="message-item ${look.cls} ${thread.id === state.selectedId ? "is-selected" : ""}" data-id="${esc(thread.id)}" role="button" tabindex="0" aria-label="${esc(thread.displayName)}">
-      <div class="message-item-top"><div><div class="message-item-title">${esc(thread.displayName)}${thread.unread ? " ●" : ""}</div><span class="badge">${esc(thread.region)} · ${esc(thread.audience)}</span></div><span class="badge">${look.label}</span></div>
-      <div class="message-snippet">${esc(thread.lastText || "尚無訊息")}</div>
-      <div class="message-routing"><span>負責人員：<b>${esc(thread.assignee || "尚未指定")}</b></span>${wait}<span>未讀：<b>${thread.unread}</b></span><span>資料範圍：<b>${esc(thread.scope)}</b></span></div>
-    </article>`;
-  }).join("") : `<div class="message-list-empty"><div><div class="empty-icon">□</div><strong>這個分頁目前沒有對話</strong><div>官方帳號一有新訊息，就會出現在這裡。</div></div></div>`;
+  $("list").innerHTML = list.length ? `<ul class="list list-interactive">${list.map((thread) => {
+    const when = thread.status === "human" && thread.queuedAt
+      ? `<span data-queued="${thread.queuedAt}">等待 ${formatWait(thread.queuedAt)}</span>`
+      : `<span>${clock(thread.lastAt)}</span>`;
+    const current = thread.id === state.selectedId ? ` aria-current="true"` : "";
+    return `<li><button type="button" class="list-row" data-id="${esc(thread.id)}"${current} aria-label="${esc(thread.displayName)}">
+      <span class="avatar avatar-sm" aria-hidden="true">${esc((thread.displayName || "客").slice(0, 1))}</span>
+      <div class="list-body">
+        <p class="list-title">${esc(thread.displayName)}${thread.unread ? " · 未讀" : ""}</p>
+        <p class="list-description">${esc(thread.lastText || "尚無訊息")}</p>
+      </div>
+      <span class="list-end">${statusBadge(thread)}</span>
+      <p class="list-meta">${when} · ${esc(thread.region)} · ${esc(thread.audience)} · ${esc(thread.assignee || "尚未指定")}</p>
+    </button></li>`;
+  }).join("")}</ul>` : `<div class="empty"><h3 class="empty-title">這個分頁目前沒有對話</h3><p class="empty-description">官方帳號一有新訊息，就會出現在這裡。</p></div>`;
 }
 
 function renderChat() {
@@ -143,8 +154,10 @@ function renderChat() {
   if (!thread) {
     $("chatTitle").textContent = "尚未選擇對話";
     $("chatMeta").textContent = "請先從左側選擇官方帳號的對話";
+    $("chatStatus").className = "badge badge-dot";
     $("chatStatus").textContent = "訊息中心";
-    box.innerHTML = `<div class="message-chat-empty"><div><div class="empty-icon">◎</div><strong>尚未選擇對話</strong><div>選擇左側訊息後，這裡會顯示完整聊天紀錄。</div></div></div>`;
+    box.innerHTML = `<div class="empty"><h3 class="empty-title">尚未選擇對話</h3><p class="empty-description">選擇左側訊息後，這裡會顯示完整聊天紀錄。</p></div>`;
+    draft.placeholder = "尚未選擇對話";
     draft.disabled = true;
     send.disabled = true;
     renderDetail(null);
@@ -153,20 +166,19 @@ function renderChat() {
   const look = visual(thread);
   $("chatTitle").textContent = `${thread.displayName}｜${thread.region}`;
   $("chatMeta").textContent = thread.assignee ? `負責人員：${thread.assignee}` : "公司回覆會從這裡送到官方帳號";
+  $("chatStatus").className = `badge badge-dot ${look.hue}`;
   $("chatStatus").textContent = look.label;
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
   const messages = (state.detail.messages || []).map((message) => {
-    if (message.role === "system") return `<div class="system-note">${esc(message.text)}</div>`;
+    if (message.role === "system") return `<li class="divider divider-label">${esc(message.text)}</li>`;
     const mine = message.role === "agent" || message.role === "ai";
-    const who = message.role === "ai" ? "ai" : mine ? "me" : "";
-    const time = `<span class="line-time">${esc(message.sender || "")} ${clock(message.at)}</span>`;
-    const bubble = `<div class="line-bubble">${esc(message.text)}</div>`;
-    return `<div class="line-row ${who}">${mine ? time + bubble : bubble + time}</div>`;
+    const who = message.role === "ai" ? "Grok Bot" : message.sender || (mine ? "客服" : thread.displayName);
+    return `<li class="message${mine ? " message-sent" : ""}"><div class="message-bubble">${esc(message.text)}</div><span class="message-meta">${esc(who)} · ${clock(message.at)}</span></li>`;
   }).join("");
   const suggestion = thread.suggestedReply
-    ? `<div class="suggestion"><b>Grok Bot 草稿，尚未送出</b><p>${esc(thread.suggestedReply)}</p><button class="btn primary" id="useSuggestion" type="button">改由人工送出這則</button></div>`
+    ? `<article class="card desk-suggestion"><header class="card-header"><h3 class="card-title">Grok Bot 草稿</h3><p class="card-description">尚未送出</p></header><div class="card-body"><p>${esc(thread.suggestedReply)}</p></div><footer class="card-footer"><button class="btn btn-primary btn-sm" id="useSuggestion" type="button">改由人工送出這則</button></footer></article>`
     : "";
-  box.innerHTML = `<div class="line-thread">${messages || `<div class="system-note">這段對話還沒有訊息</div>`}</div>${suggestion}`;
+  box.innerHTML = `<ol class="desk-thread">${messages || `<li class="divider divider-label">這段對話還沒有訊息</li>`}</ol>${suggestion}`;
   if (stick) box.scrollTop = box.scrollHeight;
   draft.disabled = false;
   draft.placeholder = `回覆${thread.displayName}，這則訊息會送到官方帳號`;
@@ -177,31 +189,36 @@ function renderChat() {
 function renderDetail(thread) {
   if (!thread) {
     $("detail").innerHTML = `
-      <div class="card"><div class="section-title"><h3>媒合與合約資訊</h3></div><div class="message-list-empty"><div><div class="empty-icon">□</div><strong>尚未選擇對話</strong></div></div></div>
-      <div class="card"><div class="section-title"><h3>客戶與案件資訊</h3></div><div class="message-detail-block">選擇對話後，可在此調整區域、身分與資料範圍。</div></div>
-      <div class="card"><div class="section-title"><h3>標籤與推播控制</h3></div><div class="message-detail-block">公司端回覆官方帳號一律透過這個客服平台，不會另外從 LINE 後台發送。</div></div>`;
+      <article class="card"><header class="card-header"><h3 class="card-title">媒合與合約資訊</h3><p class="card-description">選擇對話後，這裡會帶出名稱與進線來源。</p></header></article>
+      <article class="card"><header class="card-header"><h3 class="card-title">客戶與案件資訊</h3><p class="card-description">可在此調整區域、身分與資料範圍。</p></header></article>
+      <article class="card"><header class="card-header"><h3 class="card-title">標籤與推播控制</h3><p class="card-description">公司端回覆官方帳號一律透過這個客服平台。</p></header></article>`;
     return;
   }
   const id = esc(thread.id);
+  const options = (items, current) => items.map((item) => `<option class="select-option" ${item === current ? "selected" : ""}>${item}</option>`).join("");
   $("detail").innerHTML = `
-    <div class="card"><div class="section-title"><h3>媒合與合約資訊</h3></div>
-      <dl class="kv"><dt>顯示名稱</dt><dd>${esc(thread.displayName)}</dd><dt>官方帳號</dt><dd>${thread.id.startsWith("U") ? `LINE 好友 ${esc(thread.id.slice(-4))}` : "測試進線"}</dd><dt>媒合編號</dt><dd>尚未綁定</dd><dt>合約狀態</dt><dd>尚未帶入 CRM</dd></dl>
-    </div>
-    <div class="card"><div class="section-title"><h3>客戶與案件資訊</h3><span class="badge">${esc(visual(thread).label)}</span></div>
-      <div class="stack">
-        <label>服務區域<select data-meta="region">${["未分區", "北區", "中區", "南區"].map((item) => `<option ${item === thread.region ? "selected" : ""}>${item}</option>`).join("")}</select></label>
-        <label>身分<select data-meta="audience">${["未綁定", "房東", "房客", "新客戶"].map((item) => `<option ${item === thread.audience ? "selected" : ""}>${item}</option>`).join("")}</select></label>
-        <label>資料範圍<select data-meta="scope">${["公司件", "業務件"].map((item) => `<option ${item === thread.scope ? "selected" : ""}>${item}</option>`).join("")}</select></label>
+    <article class="card"><header class="card-header"><h3 class="card-title">媒合與合約資訊</h3></header>
+      <dl class="data-list">
+        <div class="data-list-item"><dt class="data-list-term">顯示名稱</dt><dd class="data-list-value">${esc(thread.displayName)}</dd></div>
+        <div class="data-list-item"><dt class="data-list-term">官方帳號</dt><dd class="data-list-value">${thread.id.startsWith("U") ? `LINE 好友 ${esc(thread.id.slice(-4))}` : "測試進線"}</dd></div>
+        <div class="data-list-item"><dt class="data-list-term">媒合編號</dt><dd class="data-list-value">尚未綁定</dd></div>
+        <div class="data-list-item"><dt class="data-list-term">合約狀態</dt><dd class="data-list-value">尚未帶入 CRM</dd></div>
+      </dl>
+    </article>
+    <article class="card"><header class="card-header"><h3 class="card-title">客戶與案件資訊</h3><span class="card-action">${statusBadge(thread)}</span></header>
+      <div class="card-body desk-fields">
+        <label class="field">服務區域<select class="select select-sm" data-meta="region">${options(["未分區", "北區", "中區", "南區"], thread.region)}</select></label>
+        <label class="field">身分<select class="select select-sm" data-meta="audience">${options(["未綁定", "房東", "房客", "新客戶"], thread.audience)}</select></label>
+        <label class="field">資料範圍<select class="select select-sm" data-meta="scope">${options(["公司件", "業務件"], thread.scope)}</select></label>
       </div>
-    </div>
-    <div class="card"><div class="section-title"><h3>標籤與推播控制</h3></div>
-      <div class="message-detail-block">回覆只會從這個平台送到官方帳號。接手後 Grok Bot 會停止自動回覆。</div>
-      <div class="stack">
-        <button class="btn primary" id="takeover" type="button" ${thread.accepted ? "disabled" : ""}>立即接手</button>
-        <button class="btn" id="release" type="button">交回 Grok Bot</button>
-        <button class="btn" id="normal" type="button">標成一般對話</button>
-      </div>
-    </div>`;
+    </article>
+    <article class="card"><header class="card-header"><h3 class="card-title">標籤與推播控制</h3><p class="card-description">回覆只會從這個平台送到官方帳號。接手後 Grok Bot 會停止自動回覆。</p></header>
+      <footer class="card-footer">
+        <button class="btn btn-sm" id="normal" type="button">標成一般對話</button>
+        <button class="btn btn-sm" id="release" type="button">交回 Grok Bot</button>
+        <button class="btn btn-primary btn-sm" id="takeover" type="button" ${thread.accepted ? "disabled" : ""}>立即接手</button>
+      </footer>
+    </article>`;
   $("detail").dataset.threadId = id;
 }
 
@@ -249,19 +266,21 @@ async function act(path, body) {
 }
 
 function settingsHtml() {
-  const flag = (ok, text) => `<div class="check"><b>${ok ? "已完成" : "尚未設定"} · ${text}</b></div>`;
+  const flag = (ok, text) => `<p><span class="badge badge-dot ${ok ? "badge-success" : "badge-warning"}">${ok ? "已完成" : "尚未設定"}</span> ${esc(text)}</p>`;
   return `
     ${flag(state.flags.line, "LINE Channel secret 與 access token")}
     ${flag(state.flags.grok, "Grok Bot webhook、授權與 callback secret")}
-    <div class="check"><b>官方帳號 Webhook URL</b><input class="copy" readonly value="${esc(state.webhookUrl)}"></div>
-    <div class="check"><b>請在 LINE Developers 貼上這個網址並打開 Use webhook。到官方帳號後台關閉自動回應，公司同仁改由這個平台回覆。</b></div>
-    <div class="check"><b>Grok Bot 例行任務請保存同一組 GROK_CALLBACK_SECRET，收到 webhook 後把回覆 POST 回上面的網址加上 /api/grok/reply。不要自己呼叫 LINE。</b></div>
+    <label class="field">官方帳號 Webhook URL
+      <input class="input" readonly value="${esc(state.webhookUrl)}">
+    </label>
+    <p>請在 LINE Developers 貼上這個網址並打開 Use webhook。到官方帳號後台關閉自動回應，公司同仁改由這個平台回覆。</p>
+    <p>Grok Bot 例行任務請保存同一組 GROK_CALLBACK_SECRET，收到 webhook 後把回覆 POST 到平台的 /api/grok/reply。不要自己呼叫 LINE。</p>
     <button class="btn" id="logout" type="button">登出</button>`;
 }
 
 function tick() {
   document.querySelectorAll("[data-queued]").forEach((node) => {
-    node.textContent = formatWait(Number(node.dataset.queued));
+    node.textContent = `等待 ${formatWait(Number(node.dataset.queued))}`;
   });
 }
 
@@ -269,6 +288,7 @@ $("loginForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   state.api = $("apiBase").value.trim().replace(/\/$/, "");
   localStorage.setItem("csApi", state.api);
+  $("loginError").hidden = false;
   $("loginError").textContent = "登入中…";
   try {
     const data = await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("password").value }) });
@@ -283,21 +303,28 @@ $("loginForm").addEventListener("submit", async (event) => {
   }
 });
 
-$("nav").addEventListener("click", (event) => {
-  const button = event.target.closest("button");
-  if (!button) return;
-  document.querySelectorAll(".nav button").forEach((item) => item.classList.toggle("active", item === button));
-  const messages = button.dataset.page === "messages";
+document.querySelectorAll(".nav").forEach((nav) => nav.addEventListener("click", (event) => {
+  const item = event.target.closest(".nav-item");
+  if (!item) return;
+  event.preventDefault();
+  const page = item.dataset.page;
+  document.querySelectorAll(".nav-item").forEach((link) => {
+    const match = link.dataset.page === page && link.textContent.trim() === item.textContent.trim();
+    if (match) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  const messages = page === "messages";
   $("messagesPage").hidden = !messages;
   $("otherPage").hidden = messages;
-  $("otherTitle").textContent = button.textContent.trim();
-  $("sidebar").classList.remove("open");
-});
+  $("otherTitle").textContent = item.textContent.trim();
+  $("navTitle").textContent = item.textContent.trim();
+  $("shell-nav").close();
+}));
 
-document.querySelectorAll(".scope-switch button").forEach((button) => {
-  button.addEventListener("click", async () => {
-    state.scope = button.dataset.scope;
-    document.querySelectorAll(".scope-switch button").forEach((item) => item.classList.toggle("active", item === button));
+document.querySelectorAll('input[name="scope"]').forEach((input) => {
+  input.addEventListener("change", async () => {
+    if (!input.checked) return;
+    state.scope = input.value;
     state.selectedId = "";
     state.detail = null;
     renderChat();
@@ -305,10 +332,10 @@ document.querySelectorAll(".scope-switch button").forEach((button) => {
   });
 });
 
-document.querySelectorAll(".message-status-switch button").forEach((button) => {
-  button.addEventListener("click", () => {
-    state.status = button.dataset.status;
-    document.querySelectorAll(".message-status-switch button").forEach((item) => item.classList.toggle("active", item === button));
+document.querySelectorAll('input[name="status"]').forEach((input) => {
+  input.addEventListener("change", () => {
+    if (!input.checked) return;
+    state.status = input.value;
     const copy = {
       human: "需要人工接手的官方帳號對話。回覆會從這裡送出。",
       ai: "Grok Bot 正在回覆的對話。接手後 AI 會停止。",
@@ -328,12 +355,14 @@ $("search").addEventListener("input", (event) => { state.query = event.target.va
 $("region").addEventListener("change", (event) => { state.region = event.target.value; renderList(); });
 $("sort").addEventListener("change", (event) => { state.sort = event.target.value; renderList(); });
 $("list").addEventListener("click", (event) => {
-  const item = event.target.closest(".message-item");
+  const item = event.target.closest(".list-row");
   if (item) openThread(item.dataset.id, true).catch((error) => toast(error.message));
 });
 $("back").addEventListener("click", () => $("split").classList.remove("chat-open"));
-$("hamburger").addEventListener("click", () => $("sidebar").classList.toggle("open"));
-$("backToMessages").addEventListener("click", () => $("nav").querySelector('[data-page="messages"]').click());
+$("backToMessages").addEventListener("click", (event) => {
+  event.preventDefault();
+  document.querySelector('#nav [data-page="messages"]').click();
+});
 
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -359,7 +388,7 @@ $("composer").addEventListener("submit", async (event) => {
 });
 
 $("draft").addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     $("composer").requestSubmit();
   }
@@ -407,26 +436,33 @@ $("seedBtn").addEventListener("click", async () => {
   }
 });
 
+function openDialog(id) {
+  const dialog = $(id);
+  queueMicrotask(() => { if (!dialog.open) dialog.showModal(); });
+}
+function closeDialog(id) {
+  const dialog = $(id);
+  queueMicrotask(() => { if (dialog.open) dialog.close(); });
+}
 $("settingsBtn").addEventListener("click", () => {
   $("modalBody").innerHTML = settingsHtml();
-  $("modal").hidden = false;
+  openDialog("settings");
 });
-$("closeModal").addEventListener("click", () => { $("modal").hidden = true; });
-$("modal").addEventListener("click", (event) => { if (event.target.id === "modal") $("modal").hidden = true; });
-$("modal").addEventListener("click", (event) => {
-  if (event.target.id === "logout") {
-    api("/api/logout", { method: "POST", body: "{}" }).catch(() => {});
-    state.token = "";
-    localStorage.removeItem("csToken");
-    $("modal").hidden = true;
-    showLogin();
-  }
+document.querySelector(".shell-toggle").addEventListener("click", () => openDialog("shell-nav"));
+document.querySelectorAll("[command='close']").forEach((button) => {
+  button.addEventListener("click", () => closeDialog(button.getAttribute("commandfor")));
+});
+$("settings").addEventListener("click", (event) => {
+  if (event.target.id !== "logout") return;
+  api("/api/logout", { method: "POST", body: "{}" }).catch(() => {});
+  state.token = "";
+  localStorage.removeItem("csToken");
+  $("settings").close();
+  showLogin();
 });
 
 $("agentName").addEventListener("change", () => localStorage.setItem("csAgent", agentName()));
 $("agentName").value = localStorage.getItem("csAgent") || "客服";
-$("avatar").textContent = agentName().slice(0, 1);
-$("agentName").addEventListener("input", () => { $("avatar").textContent = agentName().slice(0, 1) || "客"; });
 
 $("apiBase").value = state.api;
 setInterval(tick, 1000);
