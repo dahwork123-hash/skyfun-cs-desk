@@ -96,6 +96,10 @@ export default {
         if (request.method === "POST" && action === "meta") return json(await desk(env).updateMeta(id, body), 200, request);
         if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "complaint") return json(await desk(env).setThreadComplaint(id, body, actorName(me, body.assignee)), 200, request);
+        if (request.method === "POST" && action === "delete") {
+          if (me.role !== "admin") return json({ error: "只有管理員可以刪除案件" }, 403, request);
+          return json(await desk(env).deleteThread(id), 200, request);
+        }
       }
       return json({ error: "找不到這個功能" }, 404, request);
     } catch (error) {

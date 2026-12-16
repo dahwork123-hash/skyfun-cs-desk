@@ -575,3 +575,7 @@ button.simple-summary-card { width: 100%; color: inherit; }
 .status-select.b-gray { color: #6f6d65; background: #ebe8df; }
 .complaint-detail .complaint-detail-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
 .complaint-detail select { border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 7px 9px; }
+
+/* 管理員刪除案件 */
+.btn-delete-thread { color: #934b39; background: #f2d8ce; }
+.btn-delete-thread:hover { color: #fff; background: #d9433b; }
