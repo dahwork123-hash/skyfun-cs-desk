@@ -263,7 +263,7 @@ export class Desk extends DurableObject {
       thread = this.thread(userId);
     }
 
-    const handoff = event.type === "message" && event.message?.type !== "text" || HANDOFF.test(incoming);
+    const handoff = event.type === "message" && event.message?.type !== "text" && event.message?.type !== "image" || HANDOFF.test(incoming);
     const grokReady = this.flags().grok;
     let status = thread.status;
     let accepted = thread.accepted;
@@ -291,7 +291,7 @@ export class Desk extends DurableObject {
       status = "ai";
       deadline = now + AI_WAIT_MS;
       queuedAt = null;
-      wake = this.wakePayload(thread, incoming);
+      wake = this.wakePayload(thread, incoming, event);
     }
 
     this.addMessage(userId, "user", thread.display_name, incoming, now + 1);
@@ -328,6 +328,27 @@ export class Desk extends DurableObject {
         this.ctx.storage.sql.exec("UPDATE threads SET suggested_reply = ?, updated_at = ? WHERE id = ?", cleanText(reply), now, threadId);
       }
       return { ok: true, sent: false, held: true };
+    }
+    if (handoff && reply) {
+      // Send the reply to the customer, then move the thread to the human queue.
+      try {
+        await this.sendLine(thread, cleanText(reply));
+      } catch (error) {
+        this.parkDraft(thread, `自動回覆沒有送到官方帳號：${error.message}`, now, cleanText(reply));
+        return { ok: false, sent: false };
+      }
+      this.addMessage(threadId, "ai", "Grok Bot", cleanText(reply), now);
+      this.ctx.storage.sql.exec(
+        "UPDATE threads SET status = 'human', ai_enabled = 0, ai_deadline = NULL, queued_at = ?, suggested_reply = '', last_text = ?, last_role = 'ai', last_at = ?, updated_at = ? WHERE id = ?",
+        now,
+        cleanText(reply),
+        now,
+        now + 1,
+        threadId
+      );
+      this.addMessage(threadId, "system", "", reason || "Grok Bot 已回覆客人，並轉交人工處理。", now + 1);
+      await this.scheduleAlarm();
+      return { ok: true, sent: true, handoff: true };
     }
     if (handoff || !reply) {
       this.ctx.storage.sql.exec(
@@ -409,7 +430,9 @@ export class Desk extends DurableObject {
     return { ok: true };
   }
 
-  wakePayload(thread, text) {
+  wakePayload(thread, text, event) {
+    const messageType = event?.type === "message" ? (event.message?.type || "text") : (event?.type || "follow");
+    const messageId = event?.message?.id ? String(event.message.id) : "";
     const history = rows(this.ctx.storage.sql.exec(
       "SELECT role, text FROM messages WHERE thread_id = ? ORDER BY at DESC LIMIT 8",
       thread.id
@@ -423,6 +446,8 @@ export class Desk extends DurableObject {
         scope: thread.scope,
         audience: thread.audience,
         text,
+        messageType,
+        messageId,
         history,
         callback: {
           url: "/api/grok/reply",
