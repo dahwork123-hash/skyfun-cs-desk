@@ -298,76 +298,16 @@
         </section>
 
         <section class="page" id="knowledgePage" hidden>
-          <div class="page-header">
+          <div class="page-header knowledge-embed-header">
             <div>
               <h2>知識庫與流程管理</h2>
-              <div class="sub" id="knowledgeSub">星鴻知識庫的問答、使用說明與未收錄問題。內容加密，用管理密碼在這台瀏覽器解開。</div>
+              <div class="sub" id="knowledgeSub">這裡直接嵌入星鴻知識庫網站，問答、知識地圖、使用說明與未收錄問題都和知識庫網站相同。請在下方用知識庫的管理密碼解開。</div>
             </div>
-            <div class="knowledge-tools" id="knowledgeTools" hidden>
-              <div class="knowledge-tabs" id="knowledgeTabs">
-                <button type="button" class="active" data-kb-view="entries">知識庫</button>
-                <button type="button" data-kb-view="map">知識地圖</button>
-                <button type="button" data-kb-view="guide">使用說明</button>
-                <button type="button" data-kb-view="inbox">未收錄問題</button>
-              </div>
-              <button type="button" class="btn ghost" id="knowledgeLockBtn">鎖定</button>
+            <div class="knowledge-tools">
+              <a class="btn ghost" id="knowledgeOpenTab" href="https://dahwork123-hash.github.io/xinghong-kb/" target="_blank" rel="noopener noreferrer">在新分頁開啟</a>
             </div>
           </div>
-          <form class="card knowledge-lock" id="knowledgeLock">
-            <h3>解開星鴻知識庫</h3>
-            <p class="muted">請輸入知識庫的管理密碼。密碼只留在這個分頁，用來解開問答，不會上傳。</p>
-            <label>管理密碼
-              <input id="knowledgePassword" type="password" autocomplete="current-password" required>
-            </label>
-            <button class="btn primary" type="submit" id="knowledgeUnlock">解開</button>
-            <p class="knowledge-error" id="knowledgeLockMsg" hidden></p>
-          </form>
-          <div id="knowledgeApp" hidden>
-            <div id="knowledgeEntries">
-              <div class="collection-metrics" id="knowledgeMetrics"></div>
-              <div class="card knowledge-cats" id="knowledgeCats"></div>
-              <div class="card collection-sheet">
-                <div class="collection-toolbar">
-                  <div>
-                    <h3>知識庫問題</h3>
-                    <div class="muted" id="knowledgeSummary"></div>
-                  </div>
-                  <input id="knowledgeSearch" type="search" placeholder="搜尋編號、問題、答案或來源" aria-label="搜尋知識庫">
-                </div>
-                <div class="kb-list" id="knowledgeList"></div>
-                <div class="collection-pager" id="knowledgePager"></div>
-              </div>
-            </div>
-            <div class="card knowledge-map" id="knowledgeMap" hidden>
-              <div class="collection-toolbar">
-                <div>
-                  <h3>知識地圖</h3>
-                  <div class="muted" id="knowledgeMapCount">問答、分類和關鍵詞連在一起</div>
-                </div>
-                <div class="knowledge-map-actions">
-                  <input id="knowledgeMapSearch" type="search" placeholder="搜尋題目、編號或分類" aria-label="搜尋知識地圖">
-                  <select id="knowledgeMapCategory" aria-label="地圖分類"></select>
-                  <button type="button" class="btn ghost" id="knowledgeMapReset">重設視角</button>
-                </div>
-              </div>
-              <div class="knowledge-map-stage">
-                <canvas id="knowledgeMapCanvas"></canvas>
-                <aside class="knowledge-map-legend" id="knowledgeMapLegend"></aside>
-                <div class="knowledge-map-panel" id="knowledgeMapTip" hidden>
-                  <div class="knowledge-map-kicker" id="knowledgeMapKicker"></div>
-                  <div class="knowledge-map-title" id="knowledgeMapTitle"></div>
-                  <div class="knowledge-map-body" id="knowledgeMapBody"></div>
-                  <button type="button" class="btn ghost" id="knowledgeMapOpen" hidden>開啟此條目</button>
-                </div>
-                <div class="knowledge-map-hint">拖曳旋轉・滾輪縮放</div>
-              </div>
-            </div>
-            <article class="card knowledge-guide" id="knowledgeGuide" hidden></article>
-            <div class="card collection-sheet" id="knowledgeInbox" hidden>
-              <div class="collection-toolbar"><div><h3>未收錄問題</h3><div class="muted" id="knowledgeInboxSummary"></div></div></div>
-              <div class="kb-list" id="knowledgeInboxList"></div>
-            </div>
-          </div>
+          <iframe class="knowledge-frame" id="knowledgeFrame" title="星鴻知識庫" referrerpolicy="no-referrer"></iframe>
         </section>
         <section class="page" id="otherPage" hidden>
           <div class="page-header">
