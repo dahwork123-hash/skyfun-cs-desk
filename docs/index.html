@@ -5,235 +5,235 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>社宅客服後台｜訊息中心</title>
-  <script>
-    if (CSS.supports("-webkit-touch-callout", "none")) {
-      const viewport = document.querySelector('meta[name="viewport"]');
-      if (viewport) viewport.content += ", maximum-scale=1";
-    }
-  </script>
-  <link rel="stylesheet" href="https://ui.master.co/base.css">
-  <link rel="stylesheet" href="https://ui.master.co/standalone.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div class="desk-login" id="login">
     <div class="auth-stack">
-    <form class="card" id="loginForm">
-      <header class="card-header">
-        <h1 class="card-title">社宅客服後台</h1>
-        <p class="card-description">官方帳號的訊息會集中在這裡。公司回覆只從這個平台送出，並由 Grok Bot 先處理可自動回答的問題。</p>
-      </header>
-      <div class="card-body desk-fields">
+      <form class="auth-card" id="loginForm">
+        <div class="brand auth-brand">
+          <div class="logo">AI</div>
+          <div>
+            <h1>社宅客服後台</h1>
+            <small>Service Operations Center</small>
+          </div>
+        </div>
+        <p class="auth-lead">官方帳號的訊息會集中在這裡。公司回覆只從這個平台送出，並由 Grok Bot 先處理可自動回答的問題。</p>
         <div class="auth-tabs">
           <button type="button" class="active" id="showLoginTab">登入</button>
           <button type="button" id="showRegisterTab">註冊</button>
         </div>
-        <label class="field">帳號
-          <input class="input" id="username" autocomplete="username" required>
-        </label>
-        <label class="field">密碼
-          <input class="input" id="password" type="password" autocomplete="current-password" required>
-        </label>
+        <div class="desk-fields">
+          <label class="field">帳號
+            <input class="input" id="username" autocomplete="username" required>
+          </label>
+          <label class="field">密碼
+            <input class="input" id="password" type="password" autocomplete="current-password" required>
+          </label>
+        </div>
         <p class="desk-error" id="loginError" hidden></p>
-      </div>
-      <footer class="card-footer">
-        <button class="btn btn-primary" type="submit">登入</button>
-      </footer>
-    </form>
-    <form class="card" id="registerForm" hidden>
-      <header class="card-header">
-        <h1 class="card-title">註冊帳號</h1>
-        <p class="card-description">註冊後需由管理員核准，才能登入使用。</p>
-      </header>
-      <div class="card-body desk-fields">
+        <button class="btn primary" type="submit">登入</button>
+      </form>
+
+      <form class="auth-card" id="registerForm" hidden>
+        <div class="brand auth-brand">
+          <div class="logo">AI</div>
+          <div>
+            <h1>註冊帳號</h1>
+            <small>核准後才能登入</small>
+          </div>
+        </div>
+        <p class="auth-lead">註冊後需由管理員核准，才能登入使用。</p>
         <div class="auth-tabs">
           <button type="button" id="showLoginTab2">登入</button>
           <button type="button" class="active" id="showRegisterTab2">註冊</button>
         </div>
-        <label class="field">帳號
-          <input class="input" id="regUsername" autocomplete="username" minlength="3" maxlength="32" required>
-        </label>
-        <label class="field">姓名（可不填）
-          <input class="input" id="regName" autocomplete="name" maxlength="40">
-        </label>
-        <label class="field">密碼
-          <input class="input" id="regPassword" type="password" autocomplete="new-password" minlength="8" required>
-        </label>
-        <label class="field">確認密碼
-          <input class="input" id="regConfirm" type="password" autocomplete="new-password" minlength="8" required>
-        </label>
+        <div class="desk-fields">
+          <label class="field">帳號
+            <input class="input" id="regUsername" autocomplete="username" minlength="3" maxlength="32" required>
+          </label>
+          <label class="field">姓名（可不填）
+            <input class="input" id="regName" autocomplete="name" maxlength="40">
+          </label>
+          <label class="field">密碼
+            <input class="input" id="regPassword" type="password" autocomplete="new-password" minlength="8" required>
+          </label>
+          <label class="field">確認密碼
+            <input class="input" id="regConfirm" type="password" autocomplete="new-password" minlength="8" required>
+          </label>
+        </div>
         <p class="desk-error form-error" id="registerMsg"></p>
-      </div>
-      <footer class="card-footer">
-        <button class="btn btn-primary" type="submit">送出註冊</button>
-      </footer>
-    </form>
+        <button class="btn primary" type="submit">送出註冊</button>
+      </form>
     </div>
   </div>
 
-  <div class="shell" id="app" hidden>
-    <a class="skip" href="#desk-main">跳到訊息中心</a>
-    <aside class="shell-sidebar" id="sidebar">
-      <a class="navbar-brand" href="#messages">社宅客服</a>
+  <div id="app" hidden>
+    <div class="nav-backdrop" id="navBackdrop"></div>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="logo">AI</div>
+        <div>
+          <h1>社宅客服後台</h1>
+          <small>Service Operations Center</small>
+        </div>
+      </div>
       <nav class="nav" id="nav" aria-label="後台">
-        <a class="nav-item" href="#overview" data-page="desk">總覽</a>
-        <a class="nav-item" href="#tickets" data-page="desk">客服工單</a>
-        <a class="nav-item" href="#messages" data-page="messages" aria-current="page">訊息中心</a>
-        <a class="nav-item" href="#complaints" data-page="desk">客訴件</a>
-        <a class="nav-item" href="#intake" data-page="desk">合約收件</a>
-        <a class="nav-item" href="#collection" data-page="desk">催收進度</a>
-        <a class="nav-item" href="#automation" data-page="desk">自動推播</a>
-        <a class="nav-item" href="#accounts" data-page="accounts" id="accountsNav" hidden>帳號管理</a>
+        <button type="button" class="nav-item" data-page="desk" data-desc="客服營運、AI 成效與待處理案件的整體概況"><span class="ico">▦</span><span class="label">總覽 Dashboard</span></button>
+        <button type="button" class="nav-item" data-page="desk" data-desc="跨管道管理案件、狀態、負責人與服務時效"><span class="ico">▤</span><span class="label">客服工單中心</span></button>
+        <button type="button" class="nav-item" data-page="messages" data-desc="整合轉人工、AI 問答與一般聊天訊息" aria-current="page"><span class="ico">↪</span><span class="label">訊息中心</span></button>
+        <button type="button" class="nav-item" data-page="desk" data-desc="追蹤客訴內容、風險、期限與主管覆核"><span class="ico">!</span><span class="label">客訴件紀錄</span></button>
+        <button type="button" class="nav-item" data-page="desk" data-desc="完成文件與審核後，再建立至公司 CRM"><span class="ico">▣</span><span class="label">合約收件中繼站</span></button>
+        <button type="button" class="nav-item" data-page="desk" data-desc="追蹤逾期款項、聯絡紀錄與後續處理"><span class="ico">◷</span><span class="label">催收進度</span></button>
+        <button type="button" class="nav-item" data-page="desk" data-desc="管理 FAQ、SOP、回覆範本與 AI 訓練內容"><span class="ico">◎</span><span class="label">知識庫與流程管理</span></button>
+        <button type="button" class="nav-item" data-page="desk" data-desc="管理自動規則、個案推播、標籤與暫停名單"><span class="ico">◉</span><span class="label">自動推播與標籤</span></button>
+        <button type="button" class="nav-item" data-page="accounts" data-desc="管理身分、後台權限與帳號狀態" id="accountsNav" hidden><span class="ico">⚙</span><span class="label">角色與帳號管理</span></button>
       </nav>
-      <label class="field desk-account">客服姓名
-        <input class="input input-sm" id="agentName" maxlength="40" value="客服" autocomplete="name">
-      </label>
     </aside>
 
-    <div class="shell-main desk-main">
-      <header class="navbar">
-        <button type="button" class="btn btn-quiet btn-square btn-sm shell-toggle" commandfor="shell-nav" command="show-modal" aria-label="開啟選單">
-          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5.5H13"/><path d="M3 10.5H13"/></svg>
-        </button>
-        <div class="heading heading-sm" id="navTitle">訊息中心</div>
-        <div class="navbar-end">
-          <div class="segmented segmented-sm" role="radiogroup" aria-label="資料範圍">
-            <label class="segmented-item"><input class="segmented-input" type="radio" name="scope" value="公司件" checked>公司件 <span id="unreadCompany" hidden>0</span></label>
-            <label class="segmented-item"><input class="segmented-input" type="radio" name="scope" value="業務件">業務件 <span id="unreadBusiness" hidden>0</span></label>
+    <main class="main">
+      <header class="topbar">
+        <div class="top-left">
+          <button type="button" class="hamburger" id="shellToggle" aria-label="開啟選單">☰</button>
+          <input class="search js-search" id="topSearch" type="search" placeholder="搜尋姓名、訊息或案件" aria-label="搜尋姓名或訊息">
+          <div class="scope-switch" id="scopeSwitch" role="radiogroup" aria-label="資料範圍">
+            <button type="button" class="active" data-scope="公司件">公司件 <span class="scope-unread" id="unreadCompany" hidden>0</span></button>
+            <button type="button" data-scope="業務件">業務件 <span class="scope-unread" id="unreadBusiness" hidden>0</span></button>
           </div>
-          <span class="badge badge-dot" id="liveBadge">等待連線</span>
-          <button type="button" class="btn btn-quiet btn-sm" id="settingsBtn" commandfor="settings" command="show-modal">接線設定</button>
+        </div>
+        <div class="user">
+          <button type="button" class="btn ghost" id="settingsBtn">接線設定</button>
+          <div class="avatar" id="avatar">客</div>
+          <label class="user-name">客服姓名
+            <input id="agentName" maxlength="40" value="客服" autocomplete="name">
+          </label>
         </div>
       </header>
 
-      <section class="desk-stage" id="messagesPage" aria-labelledby="page-title">
-        <header class="desk-page-head">
-          <div>
-            <h1 class="heading" id="page-title">訊息中心</h1>
-            <p class="desk-sub" id="subtitle">房東、房客與新客戶傳來的官方帳號訊息。公司回覆只從這裡送出。</p>
-          </div>
-        </header>
-        <div class="desk-chips" aria-label="等待規則">
-          <span class="badge">0–2 分鐘：等待接案</span>
-          <span class="badge badge-warning">3 分鐘：再次提醒</span>
-          <span class="badge badge-danger">5 分鐘：尚未接手</span>
-          <span class="badge badge-success">已由專人接手</span>
-        </div>
-        <div class="desk-tools">
-          <div class="segmented segmented-sm" role="radiogroup" aria-label="對話狀態">
-            <label class="segmented-item"><input class="segmented-input" type="radio" name="status" value="human" checked>轉人工 <span id="countHuman">0</span></label>
-            <label class="segmented-item"><input class="segmented-input" type="radio" name="status" value="ai">AI 問答 <span id="countAi">0</span></label>
-            <label class="segmented-item"><input class="segmented-input" type="radio" name="status" value="normal">一般 <span id="countNormal">0</span></label>
-          </div>
-          <div class="desk-filters">
-            <label class="input-group input-group-sm">
-              <input class="input-group-field" id="search" type="search" placeholder="搜尋姓名或訊息" aria-label="搜尋姓名或訊息">
-            </label>
-            <label class="field">區域
-              <select class="select select-sm select-raised" id="region" aria-label="分流區域">
-                <option class="select-option" value="all">全部區域</option>
-                <option class="select-option">北區</option>
-                <option class="select-option">中區</option>
-                <option class="select-option">南區</option>
-                <option class="select-option">未分區</option>
-              </select>
-            </label>
-            <label class="field">排序
-              <select class="select select-sm select-raised" id="sort" aria-label="排序">
-                <option class="select-option" value="latest">最新訊息</option>
-                <option class="select-option" value="wait">等待最久</option>
-                <option class="select-option" value="unread">未讀優先</option>
-              </select>
-            </label>
-            <button class="btn btn-sm" id="seedBtn" type="button" hidden>載入測試對話</button>
-          </div>
-        </div>
-
-        <div class="desk-panes" id="split">
-          <section class="sheet desk-pane desk-list" aria-label="對話列表">
-            <div class="scroll-area desk-scroll" id="list" tabindex="0"></div>
-          </section>
-          <section class="sheet desk-pane desk-chat" aria-labelledby="chatTitle">
-            <header class="desk-chat-head">
-              <button class="btn btn-quiet btn-sm desk-back" id="back" type="button">返回</button>
-              <div class="desk-chat-title">
-                <h2 class="heading heading-sm" id="chatTitle">尚未選擇對話</h2>
-                <p class="desk-sub" id="chatMeta">請先從左側選擇官方帳號的對話</p>
-              </div>
-              <span class="badge badge-dot" id="chatStatus">訊息中心</span>
-            </header>
-            <div class="scroll-area desk-scroll" id="messages" tabindex="0" role="region" aria-label="對話內容"></div>
-            <form class="composer" id="composer">
-              <textarea class="composer-field" id="draft" rows="2" placeholder="尚未選擇對話" aria-label="回覆內容" disabled></textarea>
-              <div class="composer-toolbar">
-                <div class="composer-end">
-                  <span class="composer-hint">Enter 送出，Shift+Enter 換行</span>
-                  <button class="btn btn-primary btn-sm" id="send" type="submit" disabled>送出</button>
-                </div>
-              </div>
-            </form>
-          </section>
-          <aside class="desk-side" id="detail" aria-label="案件資訊"></aside>
-        </div>
-      </section>
-
-      <section class="desk-stage" id="accountsPage" hidden>
-        <header class="desk-page-head">
-          <div>
-            <h1 class="heading">帳號管理</h1>
-            <p class="desk-sub">核准新註冊的帳號，或停用、刪除帳號。只有管理員看得到這一頁。</p>
-          </div>
-          <button class="btn" id="reloadUsers" type="button">重新整理</button>
-        </header>
-        <div class="sheet accounts-card"><div id="usersTable"></div></div>
-      </section>
-
-      <section class="desk-stage" id="otherPage" hidden>
-        <header class="desk-page-head">
-          <h1 class="heading" id="otherTitle">模組</h1>
-          <p class="desk-sub">正式收發都在訊息中心。</p>
-        </header>
-        <div class="sheet desk-empty-sheet">
-          <div class="empty">
-            <h2 class="empty-title">這個模組還沒接到正式資料</h2>
-            <p class="empty-description">官方帳號的進線與公司回覆，目前都在訊息中心完成。</p>
-            <div class="empty-actions">
-              <a class="btn btn-primary btn-sm" id="backToMessages" href="#messages">回到訊息中心</a>
+      <section class="content">
+        <section class="page" id="messagesPage" aria-labelledby="page-title">
+          <div class="page-header">
+            <div>
+              <h2 id="page-title">訊息中心</h2>
+              <div class="sub" id="subtitle">房東、房客與新客戶的公司件轉人工對話；所有客服皆可看到，並依區域分流回應</div>
+            </div>
+            <div class="message-legend">
+              <span><i class="legend-dot dot-human"></i>轉人工中</span>
+              <span><i class="legend-dot dot-ai"></i>AI 問答中</span>
+              <span><i class="legend-dot dot-normal"></i>普通狀態</span>
             </div>
           </div>
-        </div>
-      </section>
-    </div>
+          <div class="scope-banner">
+            <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
+            <span class="badge b-gray" id="liveBadge">等待連線</span>
+          </div>
+          <div class="routing-rule" aria-label="等待規則">
+            <span class="rule-chip"><i class="rule-swatch swatch-normal"></i>0–2 分鐘：等待接案</span>
+            <span class="rule-chip"><i class="rule-swatch swatch-yellow"></i>3 分鐘：再次提醒</span>
+            <span class="rule-chip"><i class="rule-swatch swatch-red"></i>5 分鐘：尚未接手</span>
+            <span class="rule-chip"><i class="rule-swatch swatch-green"></i>已由專人接手</span>
+            <label class="region-filter">分流區域
+              <select id="region" aria-label="分流區域">
+                <option value="all">全部區域</option>
+                <option>北區</option>
+                <option>中區</option>
+                <option>南區</option>
+                <option>未分區</option>
+              </select>
+            </label>
+          </div>
+          <div class="message-toolbar">
+            <div class="message-status-switch" id="statusSwitch" role="radiogroup" aria-label="對話狀態">
+              <button type="button" class="active" data-status="human">轉人工中 <span class="count" id="countHuman">0</span></button>
+              <button type="button" data-status="ai">AI 問答中 <span class="count" id="countAi">0</span></button>
+              <button type="button" data-status="normal">普通狀態 <span class="count" id="countNormal">0</span></button>
+            </div>
+            <div class="actions">
+              <select id="sort" aria-label="排序">
+                <option value="latest">最新訊息優先</option>
+                <option value="wait">等待時間最久</option>
+                <option value="unread">未讀訊息優先</option>
+              </select>
+              <button class="btn ghost" id="seedBtn" type="button" hidden>載入測試對話</button>
+            </div>
+          </div>
+          <div class="split" id="split">
+            <section class="card conversation-list" aria-label="對話列表">
+              <div class="message-list-head">
+                <input class="js-search" id="search" type="search" placeholder="搜尋姓名、訊息或案件" aria-label="搜尋對話">
+              </div>
+              <div class="message-list-body" id="list" tabindex="0"></div>
+            </section>
+            <section class="card chat" aria-labelledby="chatTitle">
+              <div class="chat-head">
+                <button class="mobile-chat-back" id="back" type="button" aria-label="返回列表">‹</button>
+                <div>
+                  <b id="chatTitle">尚未選擇對話</b>
+                  <div class="muted" id="chatMeta">請先從左側選擇聊天</div>
+                </div>
+                <span class="badge b-gray" id="chatStatus">訊息中心</span>
+              </div>
+              <div class="messages" id="messages" tabindex="0" role="region" aria-label="對話內容"></div>
+              <form class="chat-input" id="composer">
+                <textarea id="draft" rows="2" placeholder="尚未選擇對話" aria-label="回覆內容" disabled></textarea>
+                <button class="btn primary" id="send" type="submit" disabled>送出</button>
+              </form>
+              <div class="composer-hint">Enter 送出，Shift+Enter 換行</div>
+            </section>
+            <aside class="side-detail" id="detail" aria-label="案件資訊"></aside>
+          </div>
+        </section>
 
-    <dialog class="dialog dialog-drawer dialog-drawer-start" id="shell-nav" closedby="any" aria-label="選單">
-      <div class="dialog-body">
-        <nav class="nav" aria-label="後台選單">
-          <a class="nav-item" href="#overview" data-page="desk">總覽</a>
-          <a class="nav-item" href="#tickets" data-page="desk">客服工單</a>
-          <a class="nav-item" href="#messages" data-page="messages" aria-current="page">訊息中心</a>
-          <a class="nav-item" href="#complaints" data-page="desk">客訴件</a>
-          <a class="nav-item" href="#intake" data-page="desk">合約收件</a>
-          <a class="nav-item" href="#collection" data-page="desk">催收進度</a>
-          <a class="nav-item" href="#automation" data-page="desk">自動推播</a>
-          <a class="nav-item" href="#accounts" data-page="accounts" hidden>帳號管理</a>
-        </nav>
-      </div>
-      <button type="button" class="btn btn-quiet btn-square btn-sm dialog-close" commandfor="shell-nav" command="close" aria-label="關閉選單">
-        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4L12 12"/><path d="M4 12L12 4"/></svg>
-      </button>
-    </dialog>
+        <section class="page" id="accountsPage" hidden>
+          <div class="page-header">
+            <div>
+              <h2>角色與帳號管理</h2>
+              <div class="sub">核准新註冊的帳號，或停用、刪除帳號。只有管理員看得到這一頁。</div>
+            </div>
+            <button class="btn ghost" id="reloadUsers" type="button">重新整理</button>
+          </div>
+          <div class="scope-banner">
+            <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
+            <span class="badge b-gray">管理員</span>
+          </div>
+          <div class="card account-table-wrap" id="usersTable"></div>
+        </section>
+
+        <section class="page" id="otherPage" hidden>
+          <div class="page-header">
+            <div>
+              <h2 id="otherTitle">模組</h2>
+              <div class="sub" id="otherSub">正式收發都在訊息中心。</div>
+            </div>
+          </div>
+          <div class="scope-banner">
+            <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
+            <span class="badge b-gray">尚未接上正式資料</span>
+          </div>
+          <div class="card empty-card">
+            <div class="empty">
+              <div>
+                <div class="empty-icon">□</div>
+                <strong>這個模組還沒接到正式資料</strong>
+                <div>官方帳號的進線與公司回覆，目前都在訊息中心完成。</div>
+                <button class="btn primary" id="backToMessages" type="button">回到訊息中心</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+    </main>
   </div>
 
-  <dialog class="dialog dialog-lg" id="settings" closedby="any" aria-labelledby="settings-title">
-    <header class="dialog-header">
-      <h2 class="dialog-title" id="settings-title">接線設定</h2>
-      <p class="dialog-description">官方帳號的進線與公司回覆都經過這個平台。</p>
-    </header>
-    <div class="dialog-body" id="modalBody"></div>
-    <button type="button" class="btn btn-quiet btn-square btn-sm dialog-close" commandfor="settings" command="close" aria-label="關閉">
-      <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4L12 12"/><path d="M4 12L12 4"/></svg>
-    </button>
-  </dialog>
+  <div class="modal" id="settings" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="settings-title">接線設定</h3>
+        <button type="button" class="btn ghost" id="settingsClose">關閉</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
   <div id="toast" role="status" hidden></div>
   <script src="app.js"></script>
 </body>

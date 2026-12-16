@@ -69,6 +69,18 @@ function showApp() {
 function showAuthTab(which) {
   $("loginForm").hidden = which !== "login";
   $("registerForm").hidden = which !== "register";
+  document.querySelectorAll(".auth-tabs button").forEach((button) => {
+    const login = button.id.startsWith("showLogin");
+    button.classList.toggle("active", which === "login" ? login : !login);
+  });
+}
+
+function navLabel(item) {
+  return item.querySelector(".label")?.textContent.trim() || item.textContent.trim();
+}
+
+function setScopeLabel(scope) {
+  document.querySelectorAll(".scope-name").forEach((node) => { node.textContent = scope; });
 }
 
 function applyUser(user) {
@@ -95,13 +107,13 @@ async function loadUsers() {
       box.innerHTML = `<div class="accounts-empty">目前沒有註冊的帳號</div>`;
       return;
     }
-    box.innerHTML = `<table class="accounts-table"><thead><tr><th>帳號</th><th>姓名</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
+    box.innerHTML = `<table class="account-table"><thead><tr><th>帳號</th><th>姓名</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
       <td>${esc(u.username)}</td><td>${esc(u.displayName || "—")}</td><td>${esc(USER_STATUS[u.status] || u.status)}</td>
       <td>${esc(new Date(u.createdAt).toLocaleString("zh-TW", { hour12: false }))}</td>
       <td><div class="row-actions">
-        ${u.status !== "approved" ? `<button class="btn btn-primary btn-sm" type="button" data-user="${esc(u.username)}" data-action="approve">核准</button>` : ""}
-        ${u.status !== "disabled" ? `<button class="btn btn-sm" type="button" data-user="${esc(u.username)}" data-action="disable">停用</button>` : ""}
-        <button class="btn btn-sm" type="button" data-user="${esc(u.username)}" data-action="delete">刪除</button>
+        ${u.status !== "approved" ? `<button class="btn primary btn-sm" type="button" data-user="${esc(u.username)}" data-action="approve">核准</button>` : ""}
+        ${u.status !== "disabled" ? `<button class="btn ghost btn-sm" type="button" data-user="${esc(u.username)}" data-action="disable">停用</button>` : ""}
+        <button class="btn ghost btn-sm" type="button" data-user="${esc(u.username)}" data-action="delete">刪除</button>
       </div></td></tr>`).join("")}</tbody></table>`;
   } catch (error) {
     box.innerHTML = `<div class="accounts-empty">${esc(error.message)}</div>`;
@@ -118,18 +130,28 @@ function clock(at) {
 }
 
 function visual(thread) {
-  if (thread.status === "ai") return { hue: "badge-info", label: "AI 問答中" };
-  if (thread.status === "normal") return { hue: "", label: "一般對話" };
-  if (thread.accepted) return { hue: "badge-success", label: "已由專人接手" };
+  if (thread.status === "ai") return { badge: "b-orange", item: "status-ai", wait: "", label: "AI 問答中" };
+  if (thread.status === "normal") return { badge: "b-gray", item: "status-normal", wait: "", label: "普通狀態" };
+  if (thread.accepted) return { badge: "b-green", item: "status-green", wait: "wait-green", label: "已由專人接手" };
   const seconds = thread.queuedAt ? (Date.now() - thread.queuedAt) / 1000 : 0;
-  if (seconds >= 300) return { hue: "badge-danger", label: "尚未接手" };
-  if (seconds >= 180) return { hue: "badge-warning", label: "再次提醒" };
-  return { hue: "", label: "等待接案" };
+  if (seconds >= 300) return { badge: "b-red", item: "status-red", wait: "wait-red", label: "尚未接手" };
+  if (seconds >= 180) return { badge: "b-orange", item: "status-yellow", wait: "wait-yellow", label: "再次提醒" };
+  return { badge: "b-gray", item: "status-normal", wait: "", label: "等待接案" };
 }
 
 function statusBadge(thread) {
   const look = visual(thread);
-  return `<span class="badge badge-dot ${look.hue}">${esc(look.label)}</span>`;
+  return `<span class="badge ${look.badge}">${esc(look.label)}</span>`;
+}
+
+function subtitleCopy() {
+  if (state.status === "human") {
+    return state.scope === "業務件"
+      ? "房東、房客與新客戶的業務件轉人工對話；由業務人員依區域分流回應"
+      : "房東、房客與新客戶的公司件轉人工對話；所有客服皆可看到，並依區域分流回應";
+  }
+  if (state.status === "ai") return "目前查看正在由 Grok Bot 自動回答與引導的對話";
+  return "目前查看沒有觸發 AI 問答或轉人工流程的一般聊天";
 }
 
 function visibleThreads() {
@@ -160,33 +182,55 @@ function renderCounts() {
   $("unreadBusiness").textContent = business;
   const ready = state.flags.line && state.flags.grok;
   const live = $("liveBadge");
-  live.textContent = ready ? "官方帳號與 Grok Bot 已接上" : "接線尚未完成";
-  live.className = ready ? "badge badge-success badge-dot" : "badge badge-warning badge-dot";
+  live.textContent = ready ? "官方帳號已接上" : "接線尚未完成";
+  live.className = ready ? "badge b-green" : "badge b-orange";
+  live.title = ready ? "官方帳號與 Grok Bot 已接上" : "接線尚未完成";
   $("seedBtn").hidden = !state.flags.demo;
-  if ($("settings").open) $("modalBody").innerHTML = settingsHtml();
+  if ($("settings").classList.contains("show")) $("modalBody").innerHTML = settingsHtml();
 }
 
 let listSignature = "";
 function renderList() {
   const list = visibleThreads();
-  const nextSignature = list.map((thread) => `${thread.id}:${thread.updatedAt}:${thread.unread}:${thread.status}:${thread.accepted}:${thread.lastText}:${state.selectedId === thread.id}`).join("|");
+  const nextSignature = [
+    state.status,
+    state.region,
+    state.query,
+    state.selectedId,
+    list.map((thread) => {
+      const bucket = thread.queuedAt ? Math.floor((Date.now() - thread.queuedAt) / 60000) : 0;
+      return `${thread.id}:${thread.updatedAt}:${thread.unread}:${thread.status}:${thread.accepted}:${thread.lastText}:${bucket}`;
+    }).join("|")
+  ].join("~");
   if (nextSignature === listSignature) return;
   listSignature = nextSignature;
-  $("list").innerHTML = list.length ? `<ul class="list list-interactive">${list.map((thread) => {
+  const emptyCopy = {
+    human: "目前沒有轉人工中的對話",
+    ai: "目前沒有 AI 問答中的對話",
+    normal: "目前沒有普通狀態的對話"
+  }[state.status];
+  $("list").innerHTML = list.length ? list.map((thread) => {
+    const look = visual(thread);
     const when = thread.status === "human" && thread.queuedAt
-      ? `<span data-queued="${thread.queuedAt}">等待 ${formatWait(thread.queuedAt)}</span>`
-      : `<span>${clock(thread.lastAt)}</span>`;
-    const current = thread.id === state.selectedId ? ` aria-current="true"` : "";
-    return `<li><button type="button" class="list-row" data-id="${esc(thread.id)}"${current} aria-label="${esc(thread.displayName)}">
-      <span class="avatar avatar-sm" aria-hidden="true">${esc((thread.displayName || "客").slice(0, 1))}</span>
-      <div class="list-body">
-        <p class="list-title">${esc(thread.displayName)}${thread.unread ? " · 未讀" : ""}</p>
-        <p class="list-description">${esc(thread.lastText || "尚無訊息")}</p>
+      ? `<b class="wait-time ${look.wait}" data-queued="${thread.queuedAt}">等待 ${formatWait(thread.queuedAt)}</b>`
+      : `<b>${clock(thread.lastAt)}</b>`;
+    return `<div class="message-item ${look.item}${thread.id === state.selectedId ? " is-selected" : ""}" data-id="${esc(thread.id)}" role="button" tabindex="0">
+      <div class="message-item-top">
+        <div>
+          <div class="message-item-title">${esc(thread.displayName)}${thread.unread ? " · 未讀" : ""}</div>
+          <span class="badge b-gray">${esc(thread.region || "未分區")}</span>
+        </div>
+        <span class="badge ${look.badge}">${esc(look.label)}</span>
       </div>
-      <span class="list-end">${statusBadge(thread)}</span>
-      <p class="list-meta">${when} · ${esc(thread.region)} · ${esc(thread.audience)} · ${esc(thread.assignee || "尚未指定")}</p>
-    </button></li>`;
-  }).join("")}</ul>` : `<div class="empty"><h3 class="empty-title">這個分頁目前沒有對話</h3><p class="empty-description">官方帳號一有新訊息，就會出現在這裡。</p></div>`;
+      <div class="message-snippet">${esc(thread.lastText || "尚無訊息")}</div>
+      <div class="message-routing">
+        <span>負責人員：<b>${esc(thread.assignee || "尚未指定")}</b></span>
+        <span>時間：${when}</span>
+        <span>身分：<b>${esc(thread.audience || "未綁定")}</b></span>
+        <span>${thread.unread ? "有未讀訊息" : "已讀"}</span>
+      </div>
+    </div>`;
+  }).join("") : `<div class="message-list-empty"><div><div class="empty-icon">□</div><strong>${emptyCopy}</strong><div>官方帳號一有新訊息，就會出現在這裡。</div></div></div>`;
 }
 
 function renderChat() {
@@ -196,10 +240,10 @@ function renderChat() {
   const send = $("send");
   if (!thread) {
     $("chatTitle").textContent = "尚未選擇對話";
-    $("chatMeta").textContent = "請先從左側選擇官方帳號的對話";
-    $("chatStatus").className = "badge badge-dot";
+    $("chatMeta").textContent = "請先從左側選擇聊天";
+    $("chatStatus").className = "badge b-gray";
     $("chatStatus").textContent = "訊息中心";
-    box.innerHTML = `<div class="empty"><h3 class="empty-title">尚未選擇對話</h3><p class="empty-description">選擇左側訊息後，這裡會顯示完整聊天紀錄。</p></div>`;
+    box.innerHTML = `<div class="message-chat-empty"><div><div class="empty-icon">◎</div><strong>尚未選擇對話</strong><div>選擇左側訊息後，這裡會顯示完整聊天紀錄。</div></div></div>`;
     draft.placeholder = "尚未選擇對話";
     draft.disabled = true;
     send.disabled = true;
@@ -209,19 +253,19 @@ function renderChat() {
   const look = visual(thread);
   $("chatTitle").textContent = `${thread.displayName}｜${thread.region}`;
   $("chatMeta").textContent = thread.assignee ? `負責人員：${thread.assignee}` : "公司回覆會從這裡送到官方帳號";
-  $("chatStatus").className = `badge badge-dot ${look.hue}`;
+  $("chatStatus").className = `badge ${look.badge}`;
   $("chatStatus").textContent = look.label;
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
   const messages = (state.detail.messages || []).map((message) => {
-    if (message.role === "system") return `<li class="divider divider-label">${esc(message.text)}</li>`;
+    if (message.role === "system") return `<div class="system-line">${esc(message.text)}</div>`;
     const mine = message.role === "agent" || message.role === "ai";
     const who = message.role === "ai" ? "Grok Bot" : message.sender || (mine ? "客服" : thread.displayName);
-    return `<li class="message${mine ? " message-sent" : ""}"><div class="message-bubble">${esc(message.text)}</div><span class="message-meta">${esc(who)} · ${clock(message.at)}</span></li>`;
+    return `<div class="bubble-row${mine ? " me" : ""}"><div class="bubble">${esc(message.text)}</div><span class="bubble-meta">${esc(who)} · ${clock(message.at)}</span></div>`;
   }).join("");
   const suggestion = thread.suggestedReply
-    ? `<article class="card desk-suggestion"><header class="card-header"><h3 class="card-title">Grok Bot 草稿</h3><p class="card-description">尚未送出</p></header><div class="card-body"><p>${esc(thread.suggestedReply)}</p></div><footer class="card-footer"><button class="btn btn-primary btn-sm" id="useSuggestion" type="button">改由人工送出這則</button></footer></article>`
+    ? `<article class="suggestion"><b>Grok Bot 草稿</b><p>${esc(thread.suggestedReply)}</p><button class="btn primary" id="useSuggestion" type="button">改由人工送出這則</button></article>`
     : "";
-  box.innerHTML = `<ol class="desk-thread">${messages || `<li class="divider divider-label">這段對話還沒有訊息</li>`}</ol>${suggestion}`;
+  box.innerHTML = `<div class="thread">${messages || `<div class="system-line">這段對話還沒有訊息</div>`}</div>${suggestion}`;
   if (stick) box.scrollTop = box.scrollHeight;
   draft.disabled = false;
   draft.placeholder = `回覆${thread.displayName}，這則訊息會送到官方帳號`;
@@ -232,37 +276,39 @@ function renderChat() {
 function renderDetail(thread) {
   if (!thread) {
     $("detail").innerHTML = `
-      <article class="card"><header class="card-header"><h3 class="card-title">媒合與合約資訊</h3><p class="card-description">選擇對話後，這裡會帶出名稱與進線來源。</p></header></article>
-      <article class="card"><header class="card-header"><h3 class="card-title">客戶與案件資訊</h3><p class="card-description">可在此調整區域、身分與資料範圍。</p></header></article>
-      <article class="card"><header class="card-header"><h3 class="card-title">標籤與推播控制</h3><p class="card-description">公司端回覆官方帳號一律透過這個客服平台。</p></header></article>`;
+      <div class="card contract-info-card"><div class="section-title"><h3>媒合與合約資訊</h3></div><div class="message-detail-block">選擇對話後，這裡會帶出名稱與進線來源。</div></div>
+      <div class="card"><div class="section-title"><h3>客戶與案件資訊</h3></div><div class="message-list-empty" style="min-height:140px"><div><div class="empty-icon">□</div><strong>尚未選擇對話</strong></div></div></div>
+      <div class="card"><div class="section-title"><h3>標籤與推播控制</h3></div><div class="message-detail-block">公司端回覆官方帳號一律透過這個客服平台。接手後 Grok Bot 會停止自動回覆。</div></div>`;
     return;
   }
-  const id = esc(thread.id);
-  const options = (items, current) => items.map((item) => `<option class="select-option" ${item === current ? "selected" : ""}>${item}</option>`).join("");
+  const options = (items, current) => items.map((item) => `<option ${item === current ? "selected" : ""}>${esc(item)}</option>`).join("");
   $("detail").innerHTML = `
-    <article class="card"><header class="card-header"><h3 class="card-title">媒合與合約資訊</h3></header>
-      <dl class="data-list">
-        <div class="data-list-item"><dt class="data-list-term">顯示名稱</dt><dd class="data-list-value">${esc(thread.displayName)}</dd></div>
-        <div class="data-list-item"><dt class="data-list-term">官方帳號</dt><dd class="data-list-value">${thread.id.startsWith("U") ? `LINE 好友 ${esc(thread.id.slice(-4))}` : "測試進線"}</dd></div>
-        <div class="data-list-item"><dt class="data-list-term">媒合編號</dt><dd class="data-list-value">尚未綁定</dd></div>
-        <div class="data-list-item"><dt class="data-list-term">合約狀態</dt><dd class="data-list-value">尚未帶入 CRM</dd></div>
+    <div class="card contract-info-card">
+      <div class="section-title"><h3>媒合與合約資訊</h3></div>
+      <dl class="contract-kv">
+        <dt>顯示名稱</dt><dd>${esc(thread.displayName)}</dd>
+        <dt>官方帳號</dt><dd>${thread.id.startsWith("U") ? `LINE 好友 ${esc(thread.id.slice(-4))}` : "測試進線"}</dd>
+        <dt>媒合編號</dt><dd>尚未綁定</dd>
+        <dt>合約狀態</dt><dd>尚未帶入 CRM</dd>
       </dl>
-    </article>
-    <article class="card"><header class="card-header"><h3 class="card-title">客戶與案件資訊</h3><span class="card-action">${statusBadge(thread)}</span></header>
-      <div class="card-body desk-fields">
-        <label class="field">服務區域<select class="select select-sm" data-meta="region">${options(["未分區", "北區", "中區", "南區"], thread.region)}</select></label>
-        <label class="field">身分<select class="select select-sm" data-meta="audience">${options(["未綁定", "房東", "房客", "新客戶"], thread.audience)}</select></label>
-        <label class="field">資料範圍<select class="select select-sm" data-meta="scope">${options(["公司件", "業務件"], thread.scope)}</select></label>
+    </div>
+    <div class="card">
+      <div class="section-title"><h3>客戶與案件資訊</h3>${statusBadge(thread)}</div>
+      <div class="detail-fields">
+        <label class="field">服務區域<select data-meta="region">${options(["未分區", "北區", "中區", "南區"], thread.region)}</select></label>
+        <label class="field">身分<select data-meta="audience">${options(["未綁定", "房東", "房客", "新客戶"], thread.audience)}</select></label>
+        <label class="field">資料範圍<select data-meta="scope">${options(["公司件", "業務件"], thread.scope)}</select></label>
       </div>
-    </article>
-    <article class="card"><header class="card-header"><h3 class="card-title">標籤與推播控制</h3><p class="card-description">回覆只會從這個平台送到官方帳號。接手後 Grok Bot 會停止自動回覆。</p></header>
-      <footer class="card-footer">
-        <button class="btn btn-sm" id="normal" type="button">標成一般對話</button>
-        <button class="btn btn-sm" id="release" type="button">交回 Grok Bot</button>
-        <button class="btn btn-primary btn-sm" id="takeover" type="button" ${thread.accepted ? "disabled" : ""}>立即接手</button>
-      </footer>
-    </article>`;
-  $("detail").dataset.threadId = id;
+    </div>
+    <div class="card">
+      <div class="section-title"><h3>標籤與推播控制</h3></div>
+      <div class="message-detail-block">回覆只會從這個平台送到官方帳號。接手後 Grok Bot 會停止自動回覆。</div>
+      <div class="detail-actions">
+        <button class="btn ghost" id="normal" type="button">標成一般對話</button>
+        <button class="btn ghost" id="release" type="button">交回 Grok Bot</button>
+        <button class="btn primary" id="takeover" type="button" ${thread.accepted ? "disabled" : ""}>立即接手</button>
+      </div>
+    </div>`;
 }
 
 let refreshing = false;
@@ -270,22 +316,22 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
-  const data = await api(`/api/bootstrap?scope=${encodeURIComponent(state.scope)}`);
-  state.threads = data.threads || [];
-  state.counts = data.counts || {};
-  state.unread = data.unread || {};
-  state.flags = data.flags || {};
-  state.webhookUrl = data.webhookUrl || "";
-  if (data.user) applyUser(data.user);
-  renderCounts();
-  renderList();
-  const selected = state.threads.find((thread) => thread.id === state.selectedId);
-  if (state.selectedId && selected && state.detail?.thread?.updatedAt !== selected.updatedAt) await openThread(state.selectedId, false);
-  if (state.selectedId && !selected && state.detail?.thread?.scope === state.scope) {
-    state.selectedId = "";
-    state.detail = null;
-    renderChat();
-  }
+    const data = await api(`/api/bootstrap?scope=${encodeURIComponent(state.scope)}`);
+    state.threads = data.threads || [];
+    state.counts = data.counts || {};
+    state.unread = data.unread || {};
+    state.flags = data.flags || {};
+    state.webhookUrl = data.webhookUrl || "";
+    if (data.user) applyUser(data.user);
+    renderCounts();
+    renderList();
+    const selected = state.threads.find((thread) => thread.id === state.selectedId);
+    if (state.selectedId && selected && state.detail?.thread?.updatedAt !== selected.updatedAt) await openThread(state.selectedId, false);
+    if (state.selectedId && !selected && state.detail?.thread?.scope === state.scope) {
+      state.selectedId = "";
+      state.detail = null;
+      renderChat();
+    }
   } finally {
     refreshing = false;
   }
@@ -310,7 +356,7 @@ async function act(path, body) {
 }
 
 function settingsHtml() {
-  const flag = (ok, text) => `<p><span class="badge badge-dot ${ok ? "badge-success" : "badge-warning"}">${ok ? "已完成" : "尚未設定"}</span> ${esc(text)}</p>`;
+  const flag = (ok, text) => `<p class="flag-line"><span class="badge ${ok ? "b-green" : "b-orange"}">${ok ? "已完成" : "尚未設定"}</span> ${esc(text)}</p>`;
   return `
     ${flag(state.flags.line, "LINE Channel secret 與 access token")}
     ${flag(state.flags.grok, "Grok Bot webhook、授權與 callback secret")}
@@ -319,13 +365,25 @@ function settingsHtml() {
     </label>
     <p>請在 LINE Developers 貼上這個網址並打開 Use webhook。到官方帳號後台關閉自動回應，公司同仁改由這個平台回覆。</p>
     <p>Grok Bot 例行任務請保存同一組 GROK_CALLBACK_SECRET，收到 webhook 後把回覆 POST 到平台的 /api/grok/reply。不要自己呼叫 LINE。</p>
-    <button class="btn" id="logout" type="button">登出</button>`;
+    <button class="btn ghost" id="logout" type="button">登出</button>`;
 }
 
 function tick() {
   document.querySelectorAll("[data-queued]").forEach((node) => {
     node.textContent = `等待 ${formatWait(Number(node.dataset.queued))}`;
   });
+}
+
+function closeMobileNav() {
+  $("sidebar").classList.remove("open");
+  document.body.classList.remove("nav-open");
+}
+
+function openDialog(id) {
+  $(id).classList.add("show");
+}
+function closeDialog(id) {
+  $(id).classList.remove("show");
 }
 
 $("loginForm").addEventListener("submit", async (event) => {
@@ -394,14 +452,12 @@ $("usersTable").addEventListener("click", async (event) => {
   }
 });
 
-document.querySelectorAll(".nav").forEach((nav) => nav.addEventListener("click", (event) => {
+$("nav").addEventListener("click", (event) => {
   const item = event.target.closest(".nav-item");
   if (!item) return;
-  event.preventDefault();
   const page = item.dataset.page;
   document.querySelectorAll(".nav-item").forEach((link) => {
-    const match = link.dataset.page === page && link.textContent.trim() === item.textContent.trim();
-    if (match) link.setAttribute("aria-current", "page");
+    if (link === item) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   const messages = page === "messages";
@@ -410,52 +466,74 @@ document.querySelectorAll(".nav").forEach((nav) => nav.addEventListener("click",
   $("accountsPage").hidden = !accounts;
   $("otherPage").hidden = messages || accounts;
   if (accounts) loadUsers();
-  $("otherTitle").textContent = item.textContent.trim();
-  $("navTitle").textContent = item.textContent.trim();
-  $("shell-nav").close();
-}));
+  if (!messages && !accounts) {
+    $("otherTitle").textContent = navLabel(item);
+    $("otherSub").textContent = item.dataset.desc || "正式收發都在訊息中心。";
+  }
+  closeMobileNav();
+});
 
-document.querySelectorAll('input[name="scope"]').forEach((input) => {
-  input.addEventListener("change", async () => {
-    if (!input.checked) return;
-    state.scope = input.value;
+$("scopeSwitch").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-scope]");
+  if (!button || button.dataset.scope === state.scope) return;
+  state.scope = button.dataset.scope;
+  document.querySelectorAll("#scopeSwitch button").forEach((item) => item.classList.toggle("active", item === button));
+  setScopeLabel(state.scope);
+  $("subtitle").textContent = subtitleCopy();
+  state.selectedId = "";
+  state.detail = null;
+  listSignature = "";
+  renderChat();
+  try {
+    await refresh();
+  } catch (error) {
+    toast(error.message);
+  }
+});
+
+$("statusSwitch").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-status]");
+  if (!button) return;
+  state.status = button.dataset.status;
+  document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item === button));
+  $("subtitle").textContent = subtitleCopy();
+  if (state.detail?.thread && state.detail.thread.status !== state.status) {
     state.selectedId = "";
     state.detail = null;
     renderChat();
-    await refresh();
-  });
+  }
+  listSignature = "";
+  renderList();
 });
 
-document.querySelectorAll('input[name="status"]').forEach((input) => {
-  input.addEventListener("change", () => {
-    if (!input.checked) return;
-    state.status = input.value;
-    const copy = {
-      human: "需要人工接手的官方帳號對話。回覆會從這裡送出。",
-      ai: "Grok Bot 正在回覆的對話。接手後 AI 會停止。",
-      normal: "已標成一般狀態的對話，AI 與轉人工都先停止。"
-    };
-    $("subtitle").textContent = copy[state.status];
-    if (state.detail?.thread && state.detail.thread.status !== state.status) {
-      state.selectedId = "";
-      state.detail = null;
-      renderChat();
-    }
+document.querySelectorAll(".js-search").forEach((input) => {
+  input.addEventListener("input", () => {
+    state.query = input.value;
+    document.querySelectorAll(".js-search").forEach((node) => { if (node !== input) node.value = input.value; });
+    listSignature = "";
     renderList();
   });
 });
+$("region").addEventListener("change", (event) => { state.region = event.target.value; listSignature = ""; renderList(); });
+$("sort").addEventListener("change", (event) => { state.sort = event.target.value; listSignature = ""; renderList(); });
 
-$("search").addEventListener("input", (event) => { state.query = event.target.value; renderList(); });
-$("region").addEventListener("change", (event) => { state.region = event.target.value; renderList(); });
-$("sort").addEventListener("change", (event) => { state.sort = event.target.value; renderList(); });
+function chooseThread(id) {
+  openThread(id, true).catch((error) => toast(error.message));
+}
 $("list").addEventListener("click", (event) => {
-  const item = event.target.closest(".list-row");
-  if (item) openThread(item.dataset.id, true).catch((error) => toast(error.message));
+  const item = event.target.closest(".message-item");
+  if (item) chooseThread(item.dataset.id);
+});
+$("list").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const item = event.target.closest(".message-item");
+  if (!item) return;
+  event.preventDefault();
+  chooseThread(item.dataset.id);
 });
 $("back").addEventListener("click", () => $("split").classList.remove("chat-open"));
-$("backToMessages").addEventListener("click", (event) => {
-  event.preventDefault();
-  document.querySelector('#nav [data-page="messages"]').click();
+$("backToMessages").addEventListener("click", () => {
+  $("nav").querySelector('[data-page="messages"]').click();
 });
 
 $("composer").addEventListener("submit", async (event) => {
@@ -530,32 +608,32 @@ $("seedBtn").addEventListener("click", async () => {
   }
 });
 
-function openDialog(id) {
-  const dialog = $(id);
-  queueMicrotask(() => { if (!dialog.open) dialog.showModal(); });
-}
-function closeDialog(id) {
-  const dialog = $(id);
-  queueMicrotask(() => { if (dialog.open) dialog.close(); });
-}
 $("settingsBtn").addEventListener("click", () => {
   $("modalBody").innerHTML = settingsHtml();
   openDialog("settings");
 });
-document.querySelector(".shell-toggle").addEventListener("click", () => openDialog("shell-nav"));
-document.querySelectorAll("[command='close']").forEach((button) => {
-  button.addEventListener("click", () => closeDialog(button.getAttribute("commandfor")));
-});
+$("settingsClose").addEventListener("click", () => closeDialog("settings"));
 $("settings").addEventListener("click", (event) => {
+  if (event.target.id === "settings") {
+    closeDialog("settings");
+    return;
+  }
   if (event.target.id !== "logout") return;
   api("/api/logout", { method: "POST", body: "{}" }).catch(() => {});
   state.token = "";
   localStorage.removeItem("csToken");
   state.user = null;
   showAuthTab("login");
-  $("settings").close();
+  closeDialog("settings");
   showLogin();
 });
+
+$("shellToggle").addEventListener("click", () => {
+  const open = !$("sidebar").classList.contains("open");
+  $("sidebar").classList.toggle("open", open);
+  document.body.classList.toggle("nav-open", open);
+});
+$("navBackdrop").addEventListener("click", closeMobileNav);
 
 $("agentName").addEventListener("change", () => localStorage.setItem("csAgent", agentName()));
 $("agentName").value = localStorage.getItem("csAgent") || "客服";
@@ -568,4 +646,6 @@ if (state.token) {
   refresh().then(renderChat).catch((error) => showLogin(error.message));
 } else {
   showLogin();
+  renderList();
+  renderChat();
 }
