@@ -156,13 +156,14 @@ async function wakeGrok(env, wake, origin) {
   if (!response.ok) return;
   try {
     const data = await response.json();
-    if (!data || (!data.reply && !data.handoff && data.complaint === undefined)) return;
+    if (!data || (!data.reply && !data.handoff && data.complaint === undefined && !data.followup)) return;
     await desk(env).grokReply({
       threadId: wake.threadId,
       reply: data.reply || "",
       handoff: Boolean(data.handoff),
       reason: data.reason || "",
-      complaint: data.complaint
+      complaint: data.complaint,
+      followup: wake.body.mode === "followup" ? true : data.followup
     });
   } catch {
     // An empty acknowledgement means Grok Bot will call the callback later.
@@ -180,7 +181,8 @@ async function grokCallback(request, env) {
     reply: body.reply || "",
     handoff: Boolean(body.handoff),
     reason: body.reason || "",
-    complaint: body.complaint
+    complaint: body.complaint,
+    followup: body.followup
   });
   return json(result, 200, request);
 }
