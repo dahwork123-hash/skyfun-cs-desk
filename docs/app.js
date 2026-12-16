@@ -1341,13 +1341,23 @@ function dateTime(at) {
   return new Date(at).toLocaleString("zh-TW", { hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
+const REPLY_DEADLINE_MS = 2 * 60 * 60 * 1000;
+
+function clockHtml(at, open, soonWindow) {
+  if (!at) return "—";
+  const overdue = open && at < Date.now();
+  const soon = open && !overdue && at - Date.now() < soonWindow;
+  return '<span class="deadline' + (overdue ? " overdue" : soon ? " soon" : "") + '">' + esc(dateTime(at)) +
+    (overdue ? "（已逾期）" : "") + "</span>";
+}
+
+function replyDeadlineHtml(c) {
+  return clockHtml(c.createdAt ? c.createdAt + REPLY_DEADLINE_MS : 0, c.status !== "已結案", 30 * 60 * 1000);
+}
+
 function deadlineHtml(c) {
-  if (!c.deadline) return "—";
-  const open = c.status !== "已結案";
-  const overdue = open && c.deadline < Date.now();
-  const soon = open && !overdue && c.deadline - Date.now() < 12 * 60 * 60 * 1000;
-  return '<span class="deadline' + (overdue ? " overdue" : soon ? " soon" : "") + '">' + esc(dateTime(c.deadline)) +
-    (overdue ? "（已逾期）" : "") + "</span>" + (c.deadlineSuggested ? '<small class="muted">建議期限</small>' : "");
+  return clockHtml(c.deadline, c.status !== "已結案", 12 * 60 * 60 * 1000) +
+    (c.deadline && c.deadlineSuggested ? '<small class="muted">預設結案</small>' : "");
 }
 
 function statusClass(status) {
@@ -1387,7 +1397,7 @@ function renderComplaints() {
     return;
   }
   box.innerHTML = '<table class="account-table complaint-table"><thead><tr>' +
-    "<th>等級</th><th>類別</th><th>摘要</th><th>客戶</th><th>記入時間</th><th>處理期限</th><th>狀態</th><th>負責人</th><th>操作</th>" +
+    "<th>等級</th><th>類別</th><th>摘要</th><th>客戶</th><th>記入時間</th><th>回覆期限</th><th>需結案時間</th><th>狀態</th><th>負責人</th><th>操作</th>" +
     "</tr></thead><tbody>" + list.map((c) => {
       const summary = c.summary || c.customerText || "—";
       return '<tr data-id="' + esc(c.id) + '"' + (c.status === "已結案" ? ' class="is-closed"' : "") + ">" +
@@ -1398,6 +1408,7 @@ function renderComplaints() {
           (c.note ? '<div class="complaint-note">備註：' + esc(c.note) + "</div>" : "") + "</td>" +
         "<td>" + esc(c.displayName || "LINE 好友") + '<small class="muted">' + esc(c.scope) + "</small></td>" +
         "<td>" + esc(dateTime(c.createdAt)) + "</td>" +
+        "<td>" + replyDeadlineHtml(c) + "</td>" +
         "<td>" + deadlineHtml(c) + "</td>" +
         '<td><select class="status-select ' + statusClass(c.status) + '" data-complaint-status="' + esc(c.id) + '" aria-label="客訴狀態">' +
           COMPLAINT_STATUSES.map((s) => "<option" + (s === c.status ? " selected" : "") + ">" + s + "</option>").join("") + "</select></td>" +
@@ -1512,7 +1523,8 @@ function complaintDetailHtml(thread) {
   return `<div class="message-detail-block">
     <div><b>${esc(open.category || "客訴")}</b> · <span class="badge ${statusClass(open.status)}">${esc(open.status)}</span>${open.repeat || open.occurrences > 1 ? ' · <span class="repeat-tag">再次客訴</span>' : ""}</div>
     ${open.summary ? `<div>${esc(open.summary)}</div>` : ""}
-    <div>處理期限：${deadlineHtml(open)}</div>
+    <div>回覆期限：${replyDeadlineHtml(open)}</div>
+    <div>需結案時間：${deadlineHtml(open)}</div>
   </div>`;
 }
 
