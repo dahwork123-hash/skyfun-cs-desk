@@ -992,6 +992,26 @@ export class Desk extends DurableObject {
   async scheduleAlarm() {
     const next = rows(this.ctx.storage.sql.exec("SELECT MIN(ai_deadline) AS t FROM threads WHERE ai_deadline IS NOT NULL"))[0];
     if (next?.t) await this.ctx.storage.setAlarm(Number(next.t));
+    else await this.ctx.storage.deleteAlarm();
+  }
+
+  // Admin deletes a whole case: thread, messages and complaints. Queue position and AI timer
+  // live on the thread row, so they go with it. A later message from the same LINE user
+  // creates a fresh thread through the normal ingest path.
+  async deleteThread(id) {
+    const thread = this.thread(id);
+    const sql = this.ctx.storage.sql;
+    const messages = rows(sql.exec("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?", id))[0];
+    const complaints = rows(sql.exec("SELECT COUNT(*) AS n FROM complaints WHERE thread_id = ?", id))[0];
+    sql.exec("DELETE FROM messages WHERE thread_id = ?", id);
+    sql.exec("DELETE FROM complaints WHERE thread_id = ?", id);
+    sql.exec("DELETE FROM threads WHERE id = ?", id);
+    await this.scheduleAlarm();
+    return {
+      ok: true,
+      id: thread.id,
+      deleted: { messages: Number(messages?.n) || 0, complaints: Number(complaints?.n) || 0 }
+    };
   }
 }
 

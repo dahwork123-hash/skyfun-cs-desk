@@ -249,6 +249,7 @@ function renderChat() {
     $("chatMeta").textContent = "請先從左側選擇聊天";
     $("chatStatus").className = "badge b-gray";
     $("chatStatus").textContent = "訊息中心";
+    $("deleteThread").hidden = true;
     box.innerHTML = `<div class="message-chat-empty"><div><div class="empty-icon">◎</div><strong>尚未選擇對話</strong><div>選擇左側訊息後，這裡會顯示完整聊天紀錄。</div></div></div>`;
     draft.placeholder = "尚未選擇對話";
     draft.disabled = true;
@@ -261,6 +262,7 @@ function renderChat() {
   $("chatMeta").textContent = thread.assignee ? `負責人員：${thread.assignee}` : "公司回覆會從這裡送到官方帳號";
   $("chatStatus").className = `badge ${look.badge}`;
   $("chatStatus").textContent = look.label;
+  $("deleteThread").hidden = state.user?.role !== "admin";
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
   const messages = (state.detail.messages || []).map((message) => {
     if (message.role === "system") return `<div class="system-line">${esc(message.text)}</div>`;
@@ -1132,3 +1134,30 @@ function complaintDetailHtml(thread) {
     <div>處理期限：${deadlineHtml(open)}</div>
   </div>`;
 }
+
+// ---------- 管理員刪除案件 ----------
+$("deleteThread").addEventListener("click", async () => {
+  const thread = state.detail?.thread;
+  if (!thread || state.user?.role !== "admin") return;
+  if (!confirm("確定要刪除這筆案件嗎？\n「" + thread.displayName + "」的對話紀錄和客訴紀錄都會一起刪除，無法復原。")) return;
+  const button = $("deleteThread");
+  button.disabled = true;
+  try {
+    await api(`/api/threads/${encodeURIComponent(thread.id)}/delete`, { method: "POST", body: "{}" });
+    state.threads = state.threads.filter((item) => item.id !== thread.id);
+    state.selectedId = "";
+    state.detail = null;
+    $("draft").value = "";
+    listSignature = "";
+    $("split").classList.remove("chat-open");
+    renderList();
+    renderChat();
+    await refresh();
+    if (complaintsVisible()) loadComplaints();
+    toast("案件已刪除");
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
