@@ -306,6 +306,7 @@
             <div class="knowledge-tools" id="knowledgeTools" hidden>
               <div class="knowledge-tabs" id="knowledgeTabs">
                 <button type="button" class="active" data-kb-view="entries">知識庫</button>
+                <button type="button" data-kb-view="map">知識地圖</button>
                 <button type="button" data-kb-view="guide">使用說明</button>
                 <button type="button" data-kb-view="inbox">未收錄問題</button>
               </div>
@@ -335,6 +336,30 @@
                 </div>
                 <div class="kb-list" id="knowledgeList"></div>
                 <div class="collection-pager" id="knowledgePager"></div>
+              </div>
+            </div>
+            <div class="card knowledge-map" id="knowledgeMap" hidden>
+              <div class="collection-toolbar">
+                <div>
+                  <h3>知識地圖</h3>
+                  <div class="muted" id="knowledgeMapCount">問答、分類和關鍵詞連在一起</div>
+                </div>
+                <div class="knowledge-map-actions">
+                  <input id="knowledgeMapSearch" type="search" placeholder="搜尋題目、編號或分類" aria-label="搜尋知識地圖">
+                  <select id="knowledgeMapCategory" aria-label="地圖分類"></select>
+                  <button type="button" class="btn ghost" id="knowledgeMapReset">重設視角</button>
+                </div>
+              </div>
+              <div class="knowledge-map-stage">
+                <canvas id="knowledgeMapCanvas"></canvas>
+                <aside class="knowledge-map-legend" id="knowledgeMapLegend"></aside>
+                <div class="knowledge-map-panel" id="knowledgeMapTip" hidden>
+                  <div class="knowledge-map-kicker" id="knowledgeMapKicker"></div>
+                  <div class="knowledge-map-title" id="knowledgeMapTitle"></div>
+                  <div class="knowledge-map-body" id="knowledgeMapBody"></div>
+                  <button type="button" class="btn ghost" id="knowledgeMapOpen" hidden>開啟此條目</button>
+                </div>
+                <div class="knowledge-map-hint">拖曳旋轉・滾輪縮放</div>
               </div>
             </div>
             <article class="card knowledge-guide" id="knowledgeGuide" hidden></article>

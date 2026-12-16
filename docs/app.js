@@ -28,7 +28,9 @@ const state = {
   kbCategory: "",
   kbStatus: "",
   kbView: "entries",
-  kbPageNo: 1
+  kbPageNo: 1,
+  kbMapQuery: "",
+  kbMapCategory: ""
 };
 
 const $ = (id) => document.getElementById(id);
@@ -868,8 +870,11 @@ function renderKnowledge() {
   $("knowledgeTools").hidden = false;
   document.querySelectorAll("#knowledgeTabs button").forEach((button) => button.classList.toggle("active", button.dataset.kbView === state.kbView));
   $("knowledgeEntries").hidden = state.kbView !== "entries";
+  $("knowledgeMap").hidden = state.kbView !== "map";
   $("knowledgeGuide").hidden = state.kbView !== "guide";
   $("knowledgeInbox").hidden = state.kbView !== "inbox";
+  if (state.kbView === "map") ensureKnowledgeMap().catch((error) => { $("knowledgeMapCount").textContent = error.message; });
+  else if (kbMapView) kbMapView.stop();
   const entries = state.kb.entries;
   const confirmed = entries.filter((entry) => entry.status === "確認").length;
   const pending = entries.filter((entry) => entry.status === "待確認").length;
@@ -944,6 +949,7 @@ $("nav").addEventListener("click", (event) => {
   if (dashboard) renderDashboard();
   if (collection) loadArrears().then(renderCollection).catch((error) => { $("collectionBody").innerHTML = `<tr><td colspan="12">${esc(error.message)}</td></tr>`; });
   if (knowledge) openKnowledgePage().catch((error) => showKnowledgeLock(error.message));
+  else if (kbMapView) kbMapView.stop();
   if (accounts) loadUsers();
   if (complaints) loadComplaints();
   if (!messages && !accounts && !complaints && !dashboard && !collection && !knowledge) {
@@ -1167,9 +1173,60 @@ $("knowledgeLock").addEventListener("submit", async (event) => {
     $("knowledgeUnlock").disabled = false;
   }
 });
+let kbMapView = null;
+const KB_MAP_SWATCHES = ["#f2c14e", "#e8a04a", "#fff1c9", "#7fd1c7", "#f0d78c", "#f6b38a", "#ffe7c2", "#9ad7cf", "#f8d27a", "#e7c4a8"];
+
+function showKnowledgeMapDetail(detail) {
+  const tip = $("knowledgeMapTip");
+  if (!detail) {
+    tip.hidden = true;
+    return;
+  }
+  tip.hidden = false;
+  $("knowledgeMapKicker").textContent = detail.kicker || "";
+  $("knowledgeMapTitle").textContent = detail.title || "";
+  $("knowledgeMapBody").textContent = detail.body || "";
+  const open = $("knowledgeMapOpen");
+  open.hidden = !detail.entryId;
+  open.dataset.kbId = detail.entryId || "";
+}
+
+async function ensureKnowledgeMap() {
+  if (!state.kb) return;
+  if (!kbMapView) {
+    const module = await import("https://dahwork123-hash.github.io/xinghong-kb/js/map3d.js");
+    kbMapView = module.mountKnowledgeMap($("knowledgeMapCanvas"), { onDetail: showKnowledgeMapDetail });
+  }
+  const categories = [];
+  state.kb.entries.forEach((entry) => { if (entry.category && !categories.includes(entry.category)) categories.push(entry.category); });
+  const select = $("knowledgeMapCategory");
+  if (document.activeElement !== select) {
+    select.innerHTML = `<option value="">全部</option>${categories.map((category) => `<option value="${esc(category)}">${esc(category)}</option>`).join("")}`;
+    select.value = state.kbMapCategory;
+  }
+  $("knowledgeMapLegend").innerHTML = `<h3>分類（點一下聚焦）</h3>${categories.map((category, index) => {
+    const color = KB_MAP_SWATCHES[index % KB_MAP_SWATCHES.length];
+    const count = state.kb.entries.filter((entry) => entry.category === category).length;
+    return `<button type="button" data-map-category="${esc(category)}" class="${state.kbMapCategory === category ? "active" : ""}"><i style="background:${color};color:${color}"></i>${esc(category.replace(/^[一二三四五六七八九十]+、/, ""))}<span>${count}</span></button>`;
+  }).join("")}<p>問答、分類和關鍵詞連在一起。點分類或搜尋會把其他點淡掉。</p>`;
+  const signature = `${state.kb.meta?.updatedAt || ""}:${state.kb.entries.length}:${state.kb.entries.map((entry) => entry.id).join(",")}`;
+  if (kbMapView.signature !== signature) {
+    kbMapView.setEntries(state.kb.entries);
+    kbMapView.signature = signature;
+  }
+  kbMapView.setFilter({ query: state.kbMapQuery, category: state.kbMapCategory });
+  const stats = kbMapView.stats();
+  $("knowledgeMapCount").textContent = `${stats.nodes} 節點・${stats.edges} 條關聯`;
+  kbMapView.start();
+}
+
 $("knowledgeLockBtn").addEventListener("click", () => {
   state.kb = null;
   state.kbInbox = null;
+  if (kbMapView) {
+    kbMapView.dispose();
+    kbMapView = null;
+  }
   sessionStorage.removeItem(KB_PASS_KEY);
   showKnowledgeLock();
 });
@@ -1204,6 +1261,24 @@ $("knowledgePager").addEventListener("click", (event) => {
   if (!button || button.disabled) return;
   state.kbPageNo += Number(button.dataset.kbStep);
   renderKnowledge();
+});
+$("knowledgeMapSearch").addEventListener("input", (event) => {
+  state.kbMapQuery = event.target.value;
+  if (state.kb && state.kbView === "map") ensureKnowledgeMap().catch((error) => { $("knowledgeMapCount").textContent = error.message; });
+});
+$("knowledgeMapCategory").addEventListener("change", (event) => {
+  state.kbMapCategory = event.target.value;
+  if (state.kb) ensureKnowledgeMap().catch((error) => { $("knowledgeMapCount").textContent = error.message; });
+});
+$("knowledgeMapLegend").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-map-category]");
+  if (!button) return;
+  state.kbMapCategory = state.kbMapCategory === button.dataset.mapCategory ? "" : button.dataset.mapCategory;
+  ensureKnowledgeMap().catch((error) => { $("knowledgeMapCount").textContent = error.message; });
+});
+$("knowledgeMapReset").addEventListener("click", () => { if (kbMapView) kbMapView.resetView(); });
+$("knowledgeMapOpen").addEventListener("click", () => {
+  if ($("knowledgeMapOpen").dataset.kbId) openKnowledgeEntry($("knowledgeMapOpen").dataset.kbId);
 });
 $("knowledgeList").addEventListener("click", (event) => {
   const row = event.target.closest("[data-kb-id]");
