@@ -84,7 +84,7 @@
         <button type="button" class="nav-item" data-page="messages" data-desc="整合轉人工、AI 問答與一般聊天訊息" aria-current="page"><span class="ico">↪</span><span class="label">訊息中心</span></button>
         <button type="button" class="nav-item" data-page="complaints" data-desc="追蹤客訴內容、風險、期限與主管覆核"><span class="ico">!</span><span class="label">客訴件紀錄</span></button>
         <button type="button" class="nav-item" data-page="desk" data-desc="完成文件與審核後，再建立至公司 CRM"><span class="ico">▣</span><span class="label">合約收件中繼站</span></button>
-        <button type="button" class="nav-item" data-page="desk" data-desc="追蹤逾期款項、聯絡紀錄與後續處理"><span class="ico">◷</span><span class="label">催收進度</span></button>
+        <button type="button" class="nav-item" data-page="collection" data-desc="追蹤逾期款項、聯絡紀錄與後續處理"><span class="ico">◷</span><span class="label">催收進度</span></button>
         <button type="button" class="nav-item" data-page="desk" data-desc="管理 FAQ、SOP、回覆範本與 AI 訓練內容"><span class="ico">◎</span><span class="label">知識庫與流程管理</span></button>
         <button type="button" class="nav-item" data-page="desk" data-desc="管理自動規則、個案推播、標籤與暫停名單"><span class="ico">◉</span><span class="label">自動推播與標籤</span></button>
         <button type="button" class="nav-item" data-page="accounts" data-desc="管理身分、後台權限與帳號狀態" id="accountsNav" hidden><span class="ico">⚙</span><span class="label">角色與帳號管理</span></button>
@@ -112,6 +112,51 @@
 
       <section class="content">
         <section class="page" id="dashboardPage" hidden></section>
+        <section class="page" id="collectionPage" hidden>
+          <div class="page-header">
+            <div>
+              <h2>催收進度</h2>
+              <div class="sub" id="collectionSub">僅顯示尚有欠款的承租案件，追蹤通知、聯繫與實收狀況</div>
+            </div>
+            <select class="dashboard-month-select" id="collectionMonth" aria-label="應收月份"></select>
+          </div>
+          <div class="scope-banner">
+            <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
+            <span class="badge b-orange" id="collectionCount">載入中</span>
+          </div>
+          <div class="collection-metrics" id="collectionMetrics"></div>
+          <div class="card collection-sheet">
+            <div class="collection-toolbar">
+              <div>
+                <h3>欠款案件清單</h3>
+                <div class="muted" id="collectionSummary"></div>
+              </div>
+              <input id="collectionSearch" type="search" placeholder="搜尋編號、地址、承租人或備註" aria-label="搜尋催收案件">
+            </div>
+            <div class="account-table-wrap">
+              <table class="collection-table">
+                <thead>
+                  <tr>
+                    <th>繳款狀態</th>
+                    <th>案件編號</th>
+                    <th>物件地址</th>
+                    <th>承租人</th>
+                    <th>欠租天數</th>
+                    <th>催收階段</th>
+                    <th>應收租金</th>
+                    <th>實收款日</th>
+                    <th>實收金額</th>
+                    <th>欠款金額</th>
+                    <th>代管人員</th>
+                    <th>備註</th>
+                  </tr>
+                </thead>
+                <tbody id="collectionBody"></tbody>
+              </table>
+            </div>
+            <div class="collection-pager" id="collectionPager"></div>
+          </div>
+        </section>
         <section class="page" id="messagesPage" aria-labelledby="page-title">
           <div class="page-header">
             <div>
@@ -276,6 +321,15 @@
     </main>
   </div>
 
+  <div class="modal" id="caseModal" aria-labelledby="caseTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="caseTitle">催收案件</h3>
+        <button type="button" class="btn ghost" id="caseClose">關閉</button>
+      </div>
+      <div class="modal-body" id="caseBody"></div>
+    </div>
+  </div>
   <div class="modal" id="settings" aria-labelledby="settings-title">
     <div class="modal-card">
       <div class="modal-head">
