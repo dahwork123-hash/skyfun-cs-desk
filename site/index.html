@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>社宅客服後台｜訊息中心</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="login" class="login-screen">
+    <form id="loginForm" class="login-card">
+      <div class="logo">AI</div>
+      <h1>社宅客服後台</h1>
+      <p>官方帳號的訊息會集中在這裡。公司回覆只從這個平台送出，並由 Grok Bot 先處理可自動回答的問題。</p>
+      <label>客服平台網址<input id="apiBase" autocomplete="url" placeholder="https://skyfun-cs-desk.帳號.workers.dev" required></label>
+      <label>平台密碼<input id="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit">進入訊息中心</button>
+      <div id="loginError" class="form-error"></div>
+    </form>
+  </div>
+
+  <div id="app" hidden>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand"><div class="logo">AI</div><div><h1>社宅客服後台</h1><small>Service Operations Center</small></div></div>
+      <nav class="nav" id="nav">
+        <button type="button" data-page="desk"><span class="ico">▦</span>總覽 Dashboard</button>
+        <button type="button" data-page="desk"><span class="ico">▤</span>客服工單中心</button>
+        <button type="button" class="active" data-page="messages"><span class="ico">↪</span>訊息中心</button>
+        <button type="button" data-page="desk"><span class="ico">!</span>客訴件紀錄</button>
+        <button type="button" data-page="desk"><span class="ico">▣</span>合約收件中繼站</button>
+        <button type="button" data-page="desk"><span class="ico">◷</span>催收進度</button>
+        <button type="button" data-page="desk"><span class="ico">◉</span>自動推播與標籤</button>
+      </nav>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div class="top-left">
+          <button class="hamburger" id="hamburger" type="button" aria-label="開啟選單">☰</button>
+          <input class="search" id="search" placeholder="搜尋姓名、訊息或案件">
+          <div class="scope-switch">
+            <button type="button" class="active" data-scope="公司件">公司件 <span class="scope-unread" id="unreadCompany" hidden>0</span></button>
+            <button type="button" data-scope="業務件">業務件 <span class="scope-unread" id="unreadBusiness" hidden>0</span></button>
+          </div>
+        </div>
+        <div class="user">
+          <button class="btn ghost tiny" id="settingsBtn" type="button">接線設定</button>
+          <span class="link-dot" id="linkDot"></span>
+          <div class="avatar" id="avatar">客</div>
+          <label class="agent-label">客服姓名<input id="agentName" maxlength="40" value="客服"></label>
+        </div>
+      </header>
+
+      <section class="content" id="messagesPage">
+        <div class="page-header">
+          <div>
+            <h2>訊息中心</h2>
+            <div class="sub" id="subtitle">房東、房客與新客戶傳來的官方帳號訊息。公司回覆只從這裡送出。</div>
+          </div>
+          <div class="message-legend">
+            <span><i class="legend-dot dot-human"></i>轉人工中</span>
+            <span><i class="legend-dot dot-ai"></i>AI 問答中</span>
+            <span><i class="legend-dot dot-normal"></i>普通狀態</span>
+          </div>
+        </div>
+        <div class="scope-banner">目前資料範圍：<strong id="scopeLabel">公司件</strong><span class="badge" id="liveBadge">等待連線</span></div>
+        <div class="routing-rule">
+          <span class="rule-chip"><i class="rule-swatch swatch-normal"></i>0–2 分鐘：等待接案</span>
+          <span class="rule-chip"><i class="rule-swatch swatch-yellow"></i>3 分鐘：再次提醒</span>
+          <span class="rule-chip"><i class="rule-swatch swatch-red"></i>5 分鐘：尚未接手</span>
+          <span class="rule-chip"><i class="rule-swatch swatch-green"></i>已由專人接手</span>
+          <label class="region-filter">分流區域
+            <select id="region">
+              <option value="all">全部區域</option>
+              <option>北區</option>
+              <option>中區</option>
+              <option>南區</option>
+              <option>未分區</option>
+            </select>
+          </label>
+        </div>
+        <div class="message-toolbar">
+          <div class="message-status-switch">
+            <button type="button" class="active" data-status="human">轉人工中 <span class="count" id="countHuman">0</span></button>
+            <button type="button" data-status="ai">AI 問答中 <span class="count" id="countAi">0</span></button>
+            <button type="button" data-status="normal">普通狀態 <span class="count" id="countNormal">0</span></button>
+          </div>
+          <div class="actions">
+            <select id="sort">
+              <option value="latest">最新訊息優先</option>
+              <option value="wait">等待時間最久</option>
+              <option value="unread">未讀訊息優先</option>
+            </select>
+            <button class="btn ghost" id="seedBtn" type="button" hidden>載入測試對話</button>
+          </div>
+        </div>
+        <div class="split" id="split">
+          <div class="card conversation-list">
+            <div class="message-list-body" id="list"></div>
+          </div>
+          <div class="card chat">
+            <div class="chat-head">
+              <button class="mobile-back" id="back" type="button" aria-label="返回列表">‹</button>
+              <div class="chat-title">
+                <b id="chatTitle">尚未選擇對話</b>
+                <div class="muted" id="chatMeta">請先從左側選擇官方帳號的對話</div>
+              </div>
+              <span class="badge" id="chatStatus">訊息中心</span>
+            </div>
+            <div class="messages" id="messages"></div>
+            <form class="chat-input" id="composer">
+              <textarea id="draft" rows="2" placeholder="尚未選擇對話" disabled></textarea>
+              <button class="btn primary" id="send" type="submit" disabled>送出</button>
+            </form>
+          </div>
+          <aside class="side-detail" id="detail"></aside>
+        </div>
+      </section>
+
+      <section class="content" id="otherPage" hidden>
+        <div class="page-header"><div><h2 id="otherTitle">模組</h2><div class="sub">正式收發都在訊息中心。</div></div></div>
+        <div class="card empty-card"><div class="empty-icon">□</div><strong>這個模組還沒接到正式資料</strong><p>官方帳號的進線與公司回覆，目前都在訊息中心完成。</p><button class="btn primary" id="backToMessages" type="button">回到訊息中心</button></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal" id="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h3>接線設定</h3><button class="btn ghost" id="closeModal" type="button">關閉</button></div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>
