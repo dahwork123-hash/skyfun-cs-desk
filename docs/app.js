@@ -14,7 +14,8 @@ const state = {
   selectedId: "",
   detail: null,
   sending: false,
-  user: null
+  user: null,
+  dashboardMonth: ""
 };
 
 const $ = (id) => document.getElementById(id);
@@ -321,6 +322,109 @@ function renderDetail(thread) {
     </div>`;
 }
 
+function monthKey(time) {
+  const date = new Date(time);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function monthLabel(key) {
+  const [year, month] = String(key).split("-");
+  return `${year} 年 ${month} 月`;
+}
+
+function dashboardMonths() {
+  const now = new Date();
+  const keys = [];
+  for (let i = 0; i < 8; i += 1) keys.push(monthKey(new Date(now.getFullYear(), now.getMonth() - i, 1)));
+  if (!keys.includes(state.dashboardMonth)) state.dashboardMonth = keys[0];
+  return keys;
+}
+
+function renderDashboard() {
+  const months = dashboardMonths();
+  const rows = state.threads.filter((thread) => monthKey(thread.lastAt) === state.dashboardMonth);
+  const humanRows = rows.filter((thread) => thread.status === "human");
+  const normalRows = rows.filter((thread) => thread.status === "normal");
+  const pending = humanRows.filter((thread) => !thread.accepted).length;
+  const working = humanRows.filter((thread) => thread.accepted).length;
+  const humanDone = normalRows.filter((thread) => thread.assignee).length;
+  const human = pending + working + humanDone;
+  const aiAsking = rows.filter((thread) => thread.status === "ai").length;
+  const aiDone = normalRows.filter((thread) => !thread.assignee).length;
+  const ai = aiAsking + aiDone;
+  const total = rows.length;
+  const humanPercent = total ? Math.round((human / total) * 100) : 0;
+  const aiPercent = total ? 100 - humanPercent : 0;
+  const intakeRows = rows.filter((thread) => thread.audience === "房東" || thread.audience === "房客");
+  const name = agentName();
+  const mine = rows.filter((thread) => (thread.assignee || "").replace(/\s/g, "") === name.replace(/\s/g, ""));
+  const landlord = mine.filter((thread) => thread.audience === "房東").length;
+  const tenant = mine.filter((thread) => thread.audience === "房客").length;
+  const region = mine.find((thread) => thread.region)?.region || "未分區";
+  const role = state.user?.role === "admin" ? "系統管理者" : "客服部";
+  const title = state.user?.role === "admin" ? "客服營運總覽" : "我的客服工作";
+  const label = monthLabel(state.dashboardMonth);
+  $("dashboardPage").innerHTML = `
+    <div class="page-header">
+      <div>
+        <h2>${title}</h2>
+        <div class="sub">${esc(state.scope)}・${label}人工與 AI 協助處理比例</div>
+      </div>
+      <select class="dashboard-month-select" id="dashboardMonth" aria-label="統計月份">
+        ${months.map((month) => `<option value="${month}" ${month === state.dashboardMonth ? "selected" : ""}>${monthLabel(month)}</option>`).join("")}
+      </select>
+    </div>
+    <div class="dashboard-role-note">目前角色：<b>${role}</b>・統計範圍：${esc(state.scope)}</div>
+    <div class="simple-dashboard-summary">
+      <div class="card simple-summary-card"><span>本期對話總數</span><b>${total}</b><small>${label}全部對話</small><i class="simple-summary-icon">Σ</i></div>
+      <button type="button" class="card simple-summary-card human is-link" data-go="human"><span>轉人工處理占比</span><b>${humanPercent}%</b><small>${human} 件由客服／業務接手</small><i class="simple-summary-icon">人</i></button>
+      <button type="button" class="card simple-summary-card ai is-link" data-go="ai"><span>AI 協助處理占比</span><b>${aiPercent}%</b><small>${ai} 件由 AI 持續處理</small><i class="simple-summary-icon">AI</i></button>
+      <div class="card simple-summary-card intake"><span>當月總收件數</span><b>${intakeRows.length}</b><small>房東與房客進線</small><i class="simple-summary-icon">收</i></div>
+      <div class="card simple-summary-card matched"><span>成功媒合合約</span><b>—</b><small>合約媒合尚未接上</small><i class="simple-summary-icon">約</i></div>
+    </div>
+    <div class="simple-dashboard-sections">
+      <section class="card simple-work-panel human">
+        <div class="simple-work-head"><div class="simple-work-title"><i>人</i><div><h3>人工處理</h3><div class="muted">已轉由客服或業務人員處理</div></div></div><div class="simple-percent">${humanPercent}%</div></div>
+        <div class="simple-progress"><i style="width:${humanPercent}%"></i></div>
+        <div class="simple-work-stats"><div class="simple-work-stat"><span>等待接手</span><b>${pending}</b></div><div class="simple-work-stat"><span>處理中</span><b>${working}</b></div><div class="simple-work-stat"><span>已完成</span><b>${humanDone}</b></div></div>
+        <div class="simple-work-note"><span>人工處理共 <b>${human}</b> 件</span><button class="btn ghost" type="button" data-go="human">查看訊息中心</button></div>
+      </section>
+      <section class="card simple-work-panel ai">
+        <div class="simple-work-head"><div class="simple-work-title"><i>AI</i><div><h3>AI 協助處理</h3><div class="muted">由 AI 問答、判斷與流程協助完成</div></div></div><div class="simple-percent">${aiPercent}%</div></div>
+        <div class="simple-progress"><i style="width:${aiPercent}%"></i></div>
+        <div class="simple-work-stats"><div class="simple-work-stat"><span>AI 問答中</span><b>${aiAsking}</b></div><div class="simple-work-stat"><span>AI 已完成</span><b>${aiDone}</b></div><div class="simple-work-stat"><span>轉人工件數</span><b>${human}</b></div></div>
+        <div class="simple-work-note"><span>AI 協助處理共 <b>${ai}</b> 件</span><button class="btn ghost" type="button" data-go="ai">查看 AI 問答</button></div>
+      </section>
+    </div>
+    <section class="card personal-intake-performance">
+      <div class="personal-performance-head"><div><h3>我的收件與成功媒合成效</h3><div class="muted">${label}・${esc(name)}・${esc(region)}</div></div><div><span class="muted">收件轉媒合率</span><div class="personal-performance-rate">—</div></div></div>
+      <div class="personal-performance-grid">
+        <div class="personal-performance-item"><span>房東收件</span><b>${landlord}</b><small>本月負責的房東進線</small></div>
+        <div class="personal-performance-item"><span>房客收件</span><b>${tenant}</b><small>本月負責的房客進線</small></div>
+        <div class="personal-performance-item"><span>收件合計</span><b>${landlord + tenant}</b><small>房東與房客進線總數</small></div>
+        <div class="personal-performance-item success"><span>成功媒合合約</span><b>—</b><small>合約媒合尚未接上</small></div>
+      </div>
+      <div class="personal-performance-progress"><i style="width:0%"></i></div>
+    </section>`;
+}
+
+function openMessages(status) {
+  if (status) {
+    state.status = status;
+    document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item.dataset.status === status));
+    $("subtitle").textContent = subtitleCopy();
+    if (state.detail?.thread && state.detail.thread.status !== state.status) {
+      state.selectedId = "";
+      state.detail = null;
+      renderChat();
+    }
+    listSignature = "";
+  }
+  $("nav").querySelector('[data-page="messages"]').click();
+  renderList();
+}
+
 let refreshing = false;
 async function refresh() {
   if (refreshing) return;
@@ -335,6 +439,7 @@ async function refresh() {
     if (data.user) applyUser(data.user);
     renderCounts();
     renderList();
+    if (!$("dashboardPage").hidden) renderDashboard();
     const selected = state.threads.find((thread) => thread.id === state.selectedId);
     if (state.selectedId && selected && state.detail?.thread?.updatedAt !== selected.updatedAt) await openThread(state.selectedId, false);
     if (state.selectedId && !selected && state.detail?.thread?.scope === state.scope) {
@@ -471,15 +576,18 @@ $("nav").addEventListener("click", (event) => {
     else link.removeAttribute("aria-current");
   });
   const messages = page === "messages";
+  const dashboard = page === "dashboard";
   const accounts = page === "accounts" && state.user?.role === "admin";
   const complaints = page === "complaints";
   $("messagesPage").hidden = !messages;
+  $("dashboardPage").hidden = !dashboard;
   $("accountsPage").hidden = !accounts;
   $("complaintsPage").hidden = !complaints;
-  $("otherPage").hidden = messages || accounts || complaints;
+  $("otherPage").hidden = messages || accounts || complaints || dashboard;
+  if (dashboard) renderDashboard();
   if (accounts) loadUsers();
   if (complaints) loadComplaints();
-  if (!messages && !accounts && !complaints) {
+  if (!messages && !accounts && !complaints && !dashboard) {
     $("otherTitle").textContent = navLabel(item);
     $("otherSub").textContent = item.dataset.desc || "正式收發都在訊息中心。";
   }
@@ -640,6 +748,16 @@ $("settings").addEventListener("click", (event) => {
   showAuthTab("login");
   closeDialog("settings");
   showLogin();
+});
+
+$("dashboardPage").addEventListener("change", (event) => {
+  if (event.target.id !== "dashboardMonth") return;
+  state.dashboardMonth = event.target.value;
+  renderDashboard();
+});
+$("dashboardPage").addEventListener("click", (event) => {
+  const target = event.target.closest("[data-go]");
+  if (target) openMessages(target.dataset.go);
 });
 
 $("shellToggle").addEventListener("click", () => {
