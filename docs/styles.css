@@ -507,6 +507,15 @@ button.simple-summary-card { width: 100%; color: inherit; }
   .simple-dashboard-summary, .simple-work-stats, .personal-performance-grid { grid-template-columns: 1fr; }
 }
 
+.collection-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.collection-filter { padding: 12px; min-width: 0; }
+.collection-filter header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.collection-filter h3 { margin: 0; font-size: 13px; }
+.collection-filter [data-clear] { border: 0; background: transparent; color: var(--muted); border-radius: 99px; padding: 3px 8px; font-size: 12px; font-weight: 800; }
+.collection-filter [data-clear].is-all { color: #5c4a28; background: #f3e6c4; }
+.collection-filter-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 118px; overflow: auto; align-content: flex-start; }
+.collection-filter-chips button { border: 1px solid #e6e0d2; background: #fff; color: #3d3a34; border-radius: 99px; padding: 5px 10px; font-size: 12px; font-weight: 700; }
+.collection-filter-chips button.is-on { background: #2e302d; border-color: #2e302d; color: #fff; }
 .collection-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
 .collection-metrics .simple-summary-card.is-current { outline: 2px solid #c59d51; background: #fffaf0; }
 .collection-sheet { padding: 8px 8px 14px; }
@@ -528,7 +537,9 @@ button.simple-summary-card { width: 100%; color: inherit; }
 .collection-kv dt { color: var(--muted); }
 .collection-kv dd { font-weight: 800; }
 .collection-note-block { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: #f7f3e9; line-height: 1.7; white-space: pre-wrap; }
+@media (max-width: 1100px) { .collection-filters { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 900px) { .collection-metrics { grid-template-columns: 1fr 1fr; } .collection-toolbar { align-items: stretch; flex-direction: column; } }
+@media (max-width: 640px) { .collection-filters { grid-template-columns: 1fr; } }
 @media (max-width: 480px) { .collection-metrics { grid-template-columns: 1fr; } }
 
 @media (prefers-reduced-motion: reduce) {
