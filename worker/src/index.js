@@ -169,7 +169,7 @@ async function login(request, env) {
   const ip = request.headers.get("CF-Connecting-IP") || "local";
   const stub = desk(env);
   await stub.assertLoginAllowed(ip);
-  const username = String(body.username || "").trim();
+  const username = String(body.username || "").trim() || "admin"; // old login screen sends no username
   const password = String(body.password || "");
   let role = "";
   let account = username;
