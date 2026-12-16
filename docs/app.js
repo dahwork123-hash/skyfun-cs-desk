@@ -199,7 +199,7 @@ function renderList() {
     state.selectedId,
     list.map((thread) => {
       const bucket = thread.queuedAt ? Math.floor((Date.now() - thread.queuedAt) / 60000) : 0;
-      return `${thread.id}:${thread.updatedAt}:${thread.unread}:${thread.status}:${thread.accepted}:${thread.lastText}:${bucket}`;
+      return `${thread.id}:${thread.updatedAt}:${thread.complaintLevel || ""}:${thread.unread}:${thread.status}:${thread.accepted}:${thread.lastText}:${bucket}`;
     }).join("|")
   ].join("~");
   if (nextSignature === listSignature) return;
@@ -217,7 +217,7 @@ function renderList() {
     return `<div class="message-item ${look.item}${thread.id === state.selectedId ? " is-selected" : ""}" data-id="${esc(thread.id)}" role="button" tabindex="0">
       <div class="message-item-top">
         <div>
-          <div class="message-item-title">${esc(thread.displayName)}${thread.unread ? " · 未讀" : ""}</div>
+          <div class="message-item-title">${esc(thread.displayName)}${thread.unread ? " · 未讀" : ""} ${levelBadge(thread.complaintLevel)}</div>
           <span class="badge b-gray">${esc(thread.region || "未分區")}</span>
         </div>
         <span class="badge ${look.badge}">${esc(look.label)}</span>
@@ -251,7 +251,7 @@ function renderChat() {
     return;
   }
   const look = visual(thread);
-  $("chatTitle").textContent = `${thread.displayName}｜${thread.region}`;
+  $("chatTitle").innerHTML = `${esc(thread.displayName)}｜${esc(thread.region)} ${levelBadge(thread.complaintLevel)}`;
   $("chatMeta").textContent = thread.assignee ? `負責人員：${thread.assignee}` : "公司回覆會從這裡送到官方帳號";
   $("chatStatus").className = `badge ${look.badge}`;
   $("chatStatus").textContent = look.label;
@@ -299,6 +299,16 @@ function renderDetail(thread) {
         <label class="field">身分<select data-meta="audience">${options(["未綁定", "房東", "房客", "新客戶"], thread.audience)}</select></label>
         <label class="field">資料範圍<select data-meta="scope">${options(["公司件", "業務件"], thread.scope)}</select></label>
       </div>
+    </div>
+    <div class="card complaint-detail">
+      <div class="section-title"><h3>客訴分級</h3>${levelBadge(thread.complaintLevel)}</div>
+      ${complaintDetailHtml(thread)}
+      <label class="field">手動設定客訴等級
+        <select data-complaint-level aria-label="手動設定客訴等級">
+          <option value="">${thread.complaintLevel ? "調整等級…" : "標記為客訴…"}</option>
+          ${["S", "A", "B", "C"].map((lv) => `<option value="${lv}" ${lv === thread.complaintLevel ? "disabled" : ""}>${lv}級</option>`).join("")}
+        </select>
+      </label>
     </div>
     <div class="card">
       <div class="section-title"><h3>標籤與推播控制</h3></div>
@@ -462,11 +472,14 @@ $("nav").addEventListener("click", (event) => {
   });
   const messages = page === "messages";
   const accounts = page === "accounts" && state.user?.role === "admin";
+  const complaints = page === "complaints";
   $("messagesPage").hidden = !messages;
   $("accountsPage").hidden = !accounts;
-  $("otherPage").hidden = messages || accounts;
+  $("complaintsPage").hidden = !complaints;
+  $("otherPage").hidden = messages || accounts || complaints;
   if (accounts) loadUsers();
-  if (!messages && !accounts) {
+  if (complaints) loadComplaints();
+  if (!messages && !accounts && !complaints) {
     $("otherTitle").textContent = navLabel(item);
     $("otherSub").textContent = item.dataset.desc || "正式收發都在訊息中心。";
   }
@@ -480,6 +493,7 @@ $("scopeSwitch").addEventListener("click", async (event) => {
   document.querySelectorAll("#scopeSwitch button").forEach((item) => item.classList.toggle("active", item === button));
   setScopeLabel(state.scope);
   $("subtitle").textContent = subtitleCopy();
+  if (complaintsVisible()) loadComplaints();
   state.selectedId = "";
   state.detail = null;
   listSignature = "";
@@ -640,6 +654,7 @@ $("agentName").value = localStorage.getItem("csAgent") || "客服";
 
 setInterval(tick, 1000);
 setInterval(() => { if (state.token) refresh().catch(() => {}); }, 3000);
+  setInterval(() => { if (state.token && complaintsVisible()) loadComplaints(); }, 15000);
 
 if (state.token) {
   showApp();
@@ -648,4 +663,198 @@ if (state.token) {
   showLogin();
   renderList();
   renderChat();
+}
+
+// ---------- 客訴件紀錄 ----------
+const COMPLAINT_LEVELS = ["S", "A", "B", "C"];
+const COMPLAINT_STATUSES = ["待處理", "處理中", "已結案"];
+state.complaints = [];
+state.complaintCounts = {};
+state.complaintLevel = "";
+state.complaintStatus = "";
+state.complaintsLoaded = false;
+
+function levelBadge(level) {
+  if (level !== "S" && level !== "A" && level !== "B" && level !== "C") return "";
+  return '<span class="lv lv-' + level + '" title="客訴 ' + level + '級">' + level + "級</span>";
+}
+
+function dateTime(at) {
+  if (!at) return "—";
+  return new Date(at).toLocaleString("zh-TW", { hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+function deadlineHtml(c) {
+  if (!c.deadline) return "—";
+  const open = c.status !== "已結案";
+  const overdue = open && c.deadline < Date.now();
+  const soon = open && !overdue && c.deadline - Date.now() < 12 * 60 * 60 * 1000;
+  return '<span class="deadline' + (overdue ? " overdue" : soon ? " soon" : "") + '">' + esc(dateTime(c.deadline)) +
+    (overdue ? "（已逾期）" : "") + "</span>" + (c.deadlineSuggested ? '<small class="muted">建議期限</small>' : "");
+}
+
+function statusClass(status) {
+  return status === "已結案" ? "b-green" : status === "處理中" ? "b-orange" : "b-gray";
+}
+
+function complaintsVisible() {
+  return !$("complaintsPage").hidden;
+}
+
+async function loadComplaints() {
+  const box = $("complaintsTable");
+  const params = new URLSearchParams({ scope: state.scope });
+  if (state.complaintLevel) params.set("level", state.complaintLevel);
+  if (state.complaintStatus) params.set("status", state.complaintStatus);
+  try {
+    const data = await api("/api/complaints?" + params.toString());
+    state.complaints = data.complaints || [];
+    state.complaintCounts = data.counts || {};
+    state.complaintsLoaded = true;
+    renderComplaints();
+  } catch (error) {
+    box.innerHTML = '<div class="accounts-empty">' + esc(error.message) + "</div>";
+  }
+}
+
+function renderComplaints() {
+  const counts = state.complaintCounts || {};
+  $("complaintOpenBadge").textContent = "未結案 " + (counts.open || 0) + " 件";
+  $("complaintCounts").innerHTML = COMPLAINT_LEVELS.map((lv) =>
+    '<button type="button" class="count-chip' + (state.complaintLevel === lv ? " active" : "") + '" data-level="' + lv + '">' + levelBadge(lv) + "<b>" + (counts[lv] || 0) + "</b></button>"
+  ).join("");
+  const list = state.complaints;
+  const box = $("complaintsTable");
+  if (!list.length) {
+    box.innerHTML = '<div class="accounts-empty"><div class="empty-icon">□</div><strong>目前沒有符合條件的客訴紀錄</strong><div>AI 判斷客人訊息是客訴時，會自動分級並記錄在這裡。</div></div>';
+    return;
+  }
+  box.innerHTML = '<table class="account-table complaint-table"><thead><tr>' +
+    "<th>等級</th><th>類別</th><th>摘要</th><th>客戶</th><th>記入時間</th><th>處理期限</th><th>狀態</th><th>負責人</th><th>操作</th>" +
+    "</tr></thead><tbody>" + list.map((c) => {
+      const summary = c.summary || c.customerText || "—";
+      return '<tr data-id="' + esc(c.id) + '"' + (c.status === "已結案" ? ' class="is-closed"' : "") + ">" +
+        "<td>" + levelBadge(c.level) + (c.repeat || c.occurrences > 1 ? '<small class="repeat-tag">再次客訴' + (c.occurrences > 1 ? " ×" + c.occurrences : "") + "</small>" : "") + "</td>" +
+        "<td>" + esc(c.category || "—") + "</td>" +
+        '<td class="wrap"><div class="complaint-summary">' + esc(summary) + "</div>" +
+          (c.customerText && c.customerText !== summary ? '<div class="complaint-customer-text">客人訊息：' + esc(c.customerText) + "</div>" : "") +
+          (c.note ? '<div class="complaint-note">備註：' + esc(c.note) + "</div>" : "") + "</td>" +
+        "<td>" + esc(c.displayName || "LINE 好友") + '<small class="muted">' + esc(c.scope) + "</small></td>" +
+        "<td>" + esc(dateTime(c.createdAt)) + "</td>" +
+        "<td>" + deadlineHtml(c) + "</td>" +
+        '<td><select class="status-select ' + statusClass(c.status) + '" data-complaint-status="' + esc(c.id) + '" aria-label="客訴狀態">' +
+          COMPLAINT_STATUSES.map((s) => "<option" + (s === c.status ? " selected" : "") + ">" + s + "</option>").join("") + "</select></td>" +
+        "<td>" + esc(c.assignee || "尚未指定") + "</td>" +
+        '<td><div class="row-actions">' +
+          '<button class="btn ghost btn-sm" type="button" data-open-thread="' + esc(c.threadId) + '" data-thread-scope="' + esc(c.scope) + '">開啟對話</button>' +
+          '<button class="btn ghost btn-sm" type="button" data-complaint-edit="' + esc(c.id) + '">處理</button>' +
+        "</div></td></tr>";
+    }).join("") + "</tbody></table>";
+}
+
+async function updateComplaint(id, patch) {
+  await api("/api/complaints/" + encodeURIComponent(id), { method: "POST", body: JSON.stringify({ ...patch, by: agentName() }) });
+  await loadComplaints();
+}
+
+function editComplaint(id) {
+  const c = state.complaints.find((item) => item.id === id);
+  if (!c) return;
+  const assignee = prompt("負責人（可留空）", c.assignee || "");
+  if (assignee === null) return;
+  const note = prompt("處理備註（可留空）", c.note || "");
+  if (note === null) return;
+  const level = prompt("客訴等級（S / A / B / C）", c.level);
+  if (level === null) return;
+  const patch = { assignee: assignee.trim(), note: note.trim() };
+  const lv = level.trim().toUpperCase().replace(/級$/, "");
+  if (lv && lv !== c.level) {
+    if (!COMPLAINT_LEVELS.includes(lv)) { toast("等級只能是 S、A、B 或 C"); return; }
+    patch.level = lv;
+  }
+  updateComplaint(id, patch).then(() => toast("客訴紀錄已更新")).catch((error) => toast(error.message));
+}
+
+async function openThreadFromComplaint(threadId, scope) {
+  if (scope && scope !== state.scope) {
+    state.scope = scope;
+    document.querySelectorAll("#scopeSwitch button").forEach((item) => item.classList.toggle("active", item.dataset.scope === scope));
+    setScopeLabel(scope);
+    listSignature = "";
+  }
+  await refresh();
+  const thread = state.threads.find((item) => item.id === threadId);
+  if (thread && thread.status !== state.status) {
+    state.status = thread.status;
+    document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item.dataset.status === thread.status));
+    $("subtitle").textContent = subtitleCopy();
+    listSignature = "";
+  }
+  $("nav").querySelector('[data-page="messages"]').click();
+  renderList();
+  await openThread(threadId, true);
+}
+
+$("reloadComplaints").addEventListener("click", () => loadComplaints());
+$("complaintLevel").addEventListener("change", (event) => { state.complaintLevel = event.target.value; loadComplaints(); });
+$("complaintStatus").addEventListener("change", (event) => { state.complaintStatus = event.target.value; loadComplaints(); });
+$("complaintCounts").addEventListener("click", (event) => {
+  const chip = event.target.closest("[data-level]");
+  if (!chip) return;
+  state.complaintLevel = state.complaintLevel === chip.dataset.level ? "" : chip.dataset.level;
+  $("complaintLevel").value = state.complaintLevel;
+  loadComplaints();
+});
+$("complaintsTable").addEventListener("change", async (event) => {
+  const select = event.target.closest("[data-complaint-status]");
+  if (!select) return;
+  try {
+    await updateComplaint(select.dataset.complaintStatus, { status: select.value });
+    toast("客訴狀態已更新為「" + select.value + "」");
+  } catch (error) {
+    toast(error.message);
+    loadComplaints();
+  }
+});
+$("complaintsTable").addEventListener("click", (event) => {
+  const open = event.target.closest("[data-open-thread]");
+  if (open) {
+    openThreadFromComplaint(open.dataset.openThread, open.dataset.threadScope).catch((error) => toast(error.message));
+    return;
+  }
+  const edit = event.target.closest("[data-complaint-edit]");
+  if (edit) editComplaint(edit.dataset.complaintEdit);
+});
+
+$("detail").addEventListener("change", async (event) => {
+  const select = event.target.closest("[data-complaint-level]");
+  if (!select || !state.selectedId) return;
+  const level = select.value;
+  if (!level) return;
+  try {
+    const result = await api("/api/threads/" + encodeURIComponent(state.selectedId) + "/complaint", {
+      method: "POST",
+      body: JSON.stringify({ level, assignee: agentName() })
+    });
+    toast("客訴等級已設為 " + result.complaint.level + "級");
+    state.complaintsLoaded = false;
+    await refresh();
+    await openThread(state.selectedId, false);
+  } catch (error) {
+    toast(error.message);
+  }
+});
+
+function complaintDetailHtml(thread) {
+  const list = (state.detail?.complaints || []);
+  const open = list.find((c) => c.status !== "已結案");
+  if (!open) {
+    const closed = list[0];
+    return `<div class="message-detail-block">${closed ? `先前的客訴已結案（${esc(closed.level)}級）。` : "這則對話目前沒有客訴紀錄。"}AI 判定客訴時會自動分級；也可以在下方手動設定。</div>`;
+  }
+  return `<div class="message-detail-block">
+    <div><b>${esc(open.category || "客訴")}</b> · <span class="badge ${statusClass(open.status)}">${esc(open.status)}</span>${open.repeat || open.occurrences > 1 ? ' · <span class="repeat-tag">再次客訴</span>' : ""}</div>
+    ${open.summary ? `<div>${esc(open.summary)}</div>` : ""}
+    <div>處理期限：${deadlineHtml(open)}</div>
+  </div>`;
 }

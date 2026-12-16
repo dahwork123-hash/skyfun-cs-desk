@@ -50,6 +50,25 @@ export default {
         return json({ error: "找不到這個功能" }, 404, request);
       }
 
+      if (request.method === "GET" && url.pathname === "/api/complaints") {
+        return json(await desk(env).listComplaints({
+          level: (url.searchParams.get("level") || "").toUpperCase(),
+          status: url.searchParams.get("status") || "",
+          scope: url.searchParams.get("scope") || "",
+          threadId: url.searchParams.get("threadId") || ""
+        }), 200, request);
+      }
+      const complaintMatch = url.pathname.match(/^\/api\/complaints\/([^/]+)(?:\/(delete))?$/);
+      if (complaintMatch && request.method === "POST") {
+        const id = decodeURIComponent(complaintMatch[1]);
+        if (complaintMatch[2] === "delete") {
+          if (me.role !== "admin") return json({ error: "只有管理員可以刪除客訴紀錄" }, 403, request);
+          return json(await desk(env).deleteComplaint(id), 200, request);
+        }
+        const body = await readJson(request);
+        return json(await desk(env).updateComplaint(id, body, actorName(me, body.by)), 200, request);
+      }
+
       if (request.method === "GET" && url.pathname === "/api/bootstrap") {
         const data = await desk(env).bootstrap(url.searchParams.get("scope") || "公司件");
         data.webhookUrl = `${url.origin}/line/webhook`;
@@ -76,6 +95,7 @@ export default {
         if (request.method === "POST" && action === "normal") return json(await desk(env).markNormal(id), 200, request);
         if (request.method === "POST" && action === "meta") return json(await desk(env).updateMeta(id, body), 200, request);
         if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee)), 200, request);
+        if (request.method === "POST" && action === "complaint") return json(await desk(env).setThreadComplaint(id, body, actorName(me, body.assignee)), 200, request);
       }
       return json({ error: "找不到這個功能" }, 404, request);
     } catch (error) {
@@ -136,12 +156,13 @@ async function wakeGrok(env, wake, origin) {
   if (!response.ok) return;
   try {
     const data = await response.json();
-    if (!data || (!data.reply && !data.handoff)) return;
+    if (!data || (!data.reply && !data.handoff && data.complaint === undefined)) return;
     await desk(env).grokReply({
       threadId: wake.threadId,
       reply: data.reply || "",
       handoff: Boolean(data.handoff),
-      reason: data.reason || ""
+      reason: data.reason || "",
+      complaint: data.complaint
     });
   } catch {
     // An empty acknowledgement means Grok Bot will call the callback later.
@@ -158,7 +179,8 @@ async function grokCallback(request, env) {
     threadId: String(body.threadId),
     reply: body.reply || "",
     handoff: Boolean(body.handoff),
-    reason: body.reason || ""
+    reason: body.reason || "",
+    complaint: body.complaint
   });
   return json(result, 200, request);
 }
