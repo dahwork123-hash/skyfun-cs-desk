@@ -611,7 +611,7 @@ button.simple-summary-card { width: 100%; color: inherit; }
 .legend-table th, .legend-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: 13px; }
 .legend-table th { color: var(--muted); font-size: 12px; }
 .legend-table td:first-child, .legend-table th:first-child { width: 80px; }
-.legend-table td:last-child { white-space: nowrap; color: var(--muted); }
+.legend-table td:nth-child(3), .legend-table td:nth-child(4) { white-space: nowrap; color: var(--muted); }
 .legend-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
 .complaint-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .complaint-toolbar .actions { display: flex; gap: 10px; flex-wrap: wrap; }
