@@ -82,7 +82,7 @@
         <button type="button" class="nav-item" data-page="desk" data-desc="客服營運、AI 成效與待處理案件的整體概況"><span class="ico">▦</span><span class="label">總覽 Dashboard</span></button>
         <button type="button" class="nav-item" data-page="desk" data-desc="跨管道管理案件、狀態、負責人與服務時效"><span class="ico">▤</span><span class="label">客服工單中心</span></button>
         <button type="button" class="nav-item" data-page="messages" data-desc="整合轉人工、AI 問答與一般聊天訊息" aria-current="page"><span class="ico">↪</span><span class="label">訊息中心</span></button>
-        <button type="button" class="nav-item" data-page="desk" data-desc="追蹤客訴內容、風險、期限與主管覆核"><span class="ico">!</span><span class="label">客訴件紀錄</span></button>
+        <button type="button" class="nav-item" data-page="complaints" data-desc="追蹤客訴內容、風險、期限與主管覆核"><span class="ico">!</span><span class="label">客訴件紀錄</span></button>
         <button type="button" class="nav-item" data-page="desk" data-desc="完成文件與審核後，再建立至公司 CRM"><span class="ico">▣</span><span class="label">合約收件中繼站</span></button>
         <button type="button" class="nav-item" data-page="desk" data-desc="追蹤逾期款項、聯絡紀錄與後續處理"><span class="ico">◷</span><span class="label">催收進度</span></button>
         <button type="button" class="nav-item" data-page="desk" data-desc="管理 FAQ、SOP、回覆範本與 AI 訓練內容"><span class="ico">◎</span><span class="label">知識庫與流程管理</span></button>
@@ -197,6 +197,56 @@
             <span class="badge b-gray">管理員</span>
           </div>
           <div class="card account-table-wrap" id="usersTable"></div>
+        </section>
+
+        <section class="page" id="complaintsPage" hidden>
+          <div class="page-header">
+            <div>
+              <h2>客訴件紀錄</h2>
+              <div class="sub">追蹤客訴內容、風險、期限與主管覆核</div>
+            </div>
+            <button class="btn ghost" id="reloadComplaints" type="button">重新整理</button>
+          </div>
+          <div class="scope-banner">
+            <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
+            <span class="badge b-gray" id="complaintOpenBadge">未結案 0 件</span>
+          </div>
+          <div class="card complaint-legend" aria-label="客訴分級說明">
+            <div class="section-title"><h3>客訴分級</h3><span class="muted">AI 會依客人訊息自動分級，客服也可以在訊息中心手動調整</span></div>
+            <table class="legend-table">
+              <thead><tr><th>等級</th><th>適用情境（例）</th><th>建議處理期限</th></tr></thead>
+              <tbody>
+                <tr><td><span class="lv lv-S">S級</span></td><td>涉及住都中心/公會申訴、重大爭議、高風險法務或媒體風險案件</td><td>24 小時</td></tr>
+                <tr><td><span class="lv lv-A">A級</span></td><td>重大損失、嚴重服務疏失、重複/升級客訴</td><td>48 小時</td></tr>
+                <tr><td><span class="lv lv-B">B級</span></td><td>業務服務爭議、處理延遲、補件/行政爭議</td><td>72 小時（3 天）</td></tr>
+                <tr><td><span class="lv lv-C">C級</span></td><td>一般服務不滿、回覆效率、溝通協調等</td><td>120 小時（5 天）</td></tr>
+              </tbody>
+            </table>
+            <p class="legend-note">※ 處理期限為系統建議的預設值，從記入客訴的時間起算，客服可自行調整。同一位客人再次客訴時，等級至少列為 A級。</p>
+          </div>
+          <div class="complaint-toolbar">
+            <div class="complaint-counts" id="complaintCounts"></div>
+            <div class="actions">
+              <label class="region-filter">等級
+                <select id="complaintLevel" aria-label="客訴等級">
+                  <option value="">全部等級</option>
+                  <option value="S">S級</option>
+                  <option value="A">A級</option>
+                  <option value="B">B級</option>
+                  <option value="C">C級</option>
+                </select>
+              </label>
+              <label class="region-filter">狀態
+                <select id="complaintStatus" aria-label="客訴狀態">
+                  <option value="">全部狀態</option>
+                  <option>待處理</option>
+                  <option>處理中</option>
+                  <option>已結案</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="card account-table-wrap" id="complaintsTable"></div>
         </section>
 
         <section class="page" id="otherPage" hidden>

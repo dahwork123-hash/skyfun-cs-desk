@@ -71,6 +71,29 @@ export class Desk extends DurableObject {
         at INTEGER NOT NULL
       )`);
       this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, at)`);
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS complaints (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        scope TEXT NOT NULL DEFAULT '公司件',
+        level TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        customer_text TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '待處理',
+        assignee TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        deadline INTEGER,
+        deadline_suggested INTEGER NOT NULL DEFAULT 1,
+        source TEXT NOT NULL DEFAULT 'grok',
+        occurrences INTEGER NOT NULL DEFAULT 1,
+        repeat_flag INTEGER NOT NULL DEFAULT 0,
+        history TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        closed_at INTEGER
+      )`);
+      this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS complaints_thread ON complaints(thread_id, created_at)`);
     });
   }
 
@@ -222,10 +245,11 @@ export class Desk extends DurableObject {
 
   bootstrap(scope) {
     const chosen = SCOPES.includes(scope) ? scope : "公司件";
+    const levels = this.openComplaintLevels();
     const threads = rows(this.ctx.storage.sql.exec(
       "SELECT * FROM threads WHERE scope = ? ORDER BY last_at DESC LIMIT 300",
       chosen
-    )).map(publicThread);
+    )).map((thread) => ({ ...publicThread(thread), complaintLevel: levels[thread.id] || "" }));
     const counts = { human: 0, ai: 0, normal: 0 };
     for (const thread of threads) counts[thread.status] = (counts[thread.status] || 0) + 1;
     const unread = { 公司件: 0, 業務件: 0 };
@@ -241,7 +265,25 @@ export class Desk extends DurableObject {
       "SELECT id, role, sender, text, at FROM messages WHERE thread_id = ? ORDER BY at ASC, id ASC",
       id
     ));
-    return { thread: publicThread(thread), messages };
+    const complaints = rows(this.ctx.storage.sql.exec(
+      "SELECT * FROM complaints WHERE thread_id = ? ORDER BY created_at DESC",
+      id
+    )).map(publicComplaint);
+    const open = complaints.find((c) => c.status !== "已結案");
+    return {
+      thread: { ...publicThread(thread), complaintLevel: open ? open.level : "" },
+      messages,
+      complaints
+    };
+  }
+
+  // thread id -> level of its newest complaint that is not 已結案.
+  openComplaintLevels() {
+    const out = {};
+    for (const row of rows(this.ctx.storage.sql.exec(
+      "SELECT thread_id, level FROM complaints WHERE status <> '已結案' ORDER BY created_at ASC"
+    ))) out[row.thread_id] = row.level;
+    return out;
   }
 
   markRead(id) {
@@ -318,7 +360,10 @@ export class Desk extends DurableObject {
     const now = Date.now();
     if (region) this.ctx.storage.sql.exec("UPDATE threads SET region = ?, updated_at = ? WHERE id = ?", region, now, id);
     if (audience) this.ctx.storage.sql.exec("UPDATE threads SET audience = ?, updated_at = ? WHERE id = ?", audience, now, id);
-    if (scope) this.ctx.storage.sql.exec("UPDATE threads SET scope = ?, updated_at = ? WHERE id = ?", scope, now, id);
+    if (scope) {
+      this.ctx.storage.sql.exec("UPDATE threads SET scope = ?, updated_at = ? WHERE id = ?", scope, now, id);
+      this.ctx.storage.sql.exec("UPDATE complaints SET scope = ? WHERE thread_id = ?", scope, id);
+    }
     return { ok: true };
   }
 
@@ -418,7 +463,28 @@ export class Desk extends DurableObject {
     return wake;
   }
 
-  async grokReply({ threadId, reply, handoff, reason }) {
+  async grokReply({ threadId, reply, handoff, reason, complaint }) {
+    const thread = this.thread(threadId);
+    // Complaint grading is recorded first and never changes how the reply/handoff is handled.
+    let complaintResult = null;
+    const parsed = parseComplaint(complaint);
+    if (parsed) {
+      try {
+        complaintResult = this.recordComplaint(thread, parsed, "grok");
+      } catch (error) {
+        console.log(JSON.stringify({ event: "complaint_store_failed", message: error instanceof Error ? error.message : "unknown" }));
+      }
+    }
+    const result = await this.handleGrokReply({ threadId, reply, handoff, reason });
+    if (complaint !== undefined) {
+      result.complaint = complaintResult
+        ? { stored: true, id: complaintResult.id, level: complaintResult.level, action: complaintResult.action }
+        : { stored: false, reason: parsed ? "客訴紀錄寫入失敗" : "complaint 格式不正確，已忽略" };
+    }
+    return result;
+  }
+
+  async handleGrokReply({ threadId, reply, handoff, reason }) {
     const thread = this.thread(threadId);
     const now = Date.now();
     const secret = this.env.GROK_CALLBACK_SECRET || "";
@@ -498,6 +564,195 @@ export class Desk extends DurableObject {
       this.addMessage(row.id, "system", "", "Grok Bot 超過 45 秒沒有回覆，已改由人工處理。", now);
     }
     await this.scheduleAlarm();
+  }
+
+  // Record a graded complaint from Grok (or staff). One open record per thread:
+  // a new complaint on a thread with an open record is appended to it and, as a repeat
+  // complaint, raised to at least A級. A new complaint after 已結案 opens a new record,
+  // also at least A級 because the customer is complaining again.
+  recordComplaint(thread, data, source, actor = "") {
+    const now = Date.now();
+    const customerText = data.customerText || this.lastCustomerText(thread.id);
+    const open = rows(this.ctx.storage.sql.exec(
+      "SELECT * FROM complaints WHERE thread_id = ? AND status <> '已結案' ORDER BY created_at DESC LIMIT 1",
+      thread.id
+    ))[0];
+    const entry = { at: now, source, by: actor, level: data.level, category: data.category, summary: data.summary, customerText };
+
+    if (open && source === "grok") {
+      const occurrences = Number(open.occurrences || 1) + 1;
+      const level = higherLevel(higherLevel(open.level, data.level), "A");
+      const history = parseHistory(open.history);
+      history.push({ ...entry, repeat: true });
+      let deadline = open.deadline;
+      const suggested = open.deadline_suggested;
+      if (suggested && level !== open.level) deadline = now + LEVEL_DEADLINE_MS[level];
+      this.ctx.storage.sql.exec(
+        "UPDATE complaints SET level = ?, category = ?, summary = ?, customer_text = ?, occurrences = ?, repeat_flag = 1, history = ?, deadline = ?, display_name = ?, scope = ?, updated_at = ? WHERE id = ?",
+        level,
+        data.category || open.category,
+        data.summary || open.summary,
+        customerText || open.customer_text,
+        occurrences,
+        JSON.stringify(history.slice(-50)),
+        deadline,
+        thread.display_name,
+        thread.scope,
+        now,
+        open.id
+      );
+      this.addMessage(thread.id, "system", "", "AI 判定為客訴（第 " + occurrences + " 次），等級 " + level + "級" + (level !== open.level ? "（原 " + open.level + "級）" : "") + "，已記入客訴件紀錄。", now);
+      return { id: open.id, level, action: "repeat" };
+    }
+
+    if (open && source === "staff") {
+      // Staff sets the level by hand: use exactly what they chose.
+      const history = parseHistory(open.history);
+      history.push({ ...entry, manual: true });
+      const level = data.level;
+      let deadline = open.deadline;
+      if (open.deadline_suggested && level !== open.level) deadline = now + LEVEL_DEADLINE_MS[level];
+      this.ctx.storage.sql.exec(
+        "UPDATE complaints SET level = ?, category = ?, summary = ?, history = ?, deadline = ?, updated_at = ? WHERE id = ?",
+        level,
+        data.category || open.category,
+        data.summary || open.summary,
+        JSON.stringify(history.slice(-50)),
+        deadline,
+        now,
+        open.id
+      );
+      this.addMessage(thread.id, "system", "", (actor || "客服") + " 將客訴等級調整為 " + level + "級。", now);
+      return { id: open.id, level, action: "updated" };
+    }
+
+    const earlier = rows(this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM complaints WHERE thread_id = ?", thread.id))[0];
+    const isRepeat = Number(earlier?.n || 0) > 0;
+    const level = isRepeat && source === "grok" ? higherLevel(data.level, "A") : data.level;
+    const id = crypto.randomUUID();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO complaints (id, thread_id, display_name, scope, level, category, summary, customer_text, status, assignee, note, deadline, deadline_suggested, source, occurrences, repeat_flag, history, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '待處理', '', '', ?, 1, ?, 1, ?, ?, ?, ?)",
+      id,
+      thread.id,
+      thread.display_name,
+      thread.scope,
+      level,
+      data.category || (source === "staff" ? "人工分級" : ""),
+      data.summary,
+      customerText,
+      now + LEVEL_DEADLINE_MS[level],
+      source,
+      isRepeat ? 1 : 0,
+      JSON.stringify([{ ...entry, repeat: isRepeat }]),
+      now,
+      now
+    );
+    const who = source === "staff" ? (actor || "客服") : "AI";
+    this.addMessage(thread.id, "system", "", who + " 判定為客訴，等級 " + level + "級" + (isRepeat ? "（再次客訴）" : "") + "，已記入客訴件紀錄。", now);
+    return { id, level, action: isRepeat ? "new-repeat" : "new" };
+  }
+
+  lastCustomerText(threadId) {
+    const row = rows(this.ctx.storage.sql.exec(
+      "SELECT text FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY at DESC LIMIT 1",
+      threadId
+    ))[0];
+    return row ? String(row.text || "").slice(0, 2000) : "";
+  }
+
+  listComplaints(filters = {}) {
+    const where = [];
+    const args = [];
+    if (LEVELS.includes(filters.level)) { where.push("level = ?"); args.push(filters.level); }
+    if (COMPLAINT_STATUSES.includes(filters.status)) { where.push("status = ?"); args.push(filters.status); }
+    if (SCOPES.includes(filters.scope)) { where.push("scope = ?"); args.push(filters.scope); }
+    if (filters.threadId) { where.push("thread_id = ?"); args.push(String(filters.threadId)); }
+    const sql = "SELECT * FROM complaints " + (where.length ? "WHERE " + where.join(" AND ") : "") +
+      " ORDER BY CASE status WHEN '待處理' THEN 0 WHEN '處理中' THEN 1 ELSE 2 END," +
+      " CASE level WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 ELSE 3 END, updated_at DESC LIMIT 500";
+    const complaints = rows(this.ctx.storage.sql.exec(sql, ...args)).map(publicComplaint);
+    const counts = { S: 0, A: 0, B: 0, C: 0, open: 0 };
+    const scoped = SCOPES.includes(filters.scope);
+    for (const row of rows(this.ctx.storage.sql.exec(
+      "SELECT level, COUNT(*) AS n FROM complaints WHERE status <> '已結案'" + (scoped ? " AND scope = ?" : "") + " GROUP BY level",
+      ...(scoped ? [filters.scope] : [])
+    ))) {
+      counts[row.level] = Number(row.n) || 0;
+      counts.open += Number(row.n) || 0;
+    }
+    return { complaints, counts, deadlineDefaults: LEVEL_DEADLINE_HOURS };
+  }
+
+  updateComplaint(id, patch = {}, actor = "") {
+    const row = rows(this.ctx.storage.sql.exec("SELECT * FROM complaints WHERE id = ?", String(id)))[0];
+    if (!row) throw Object.assign(new Error("找不到這筆客訴紀錄"), { status: 404 });
+    const now = Date.now();
+    const sets = [];
+    const args = [];
+    const history = parseHistory(row.history);
+    const changes = [];
+    if (patch.status !== undefined) {
+      if (!COMPLAINT_STATUSES.includes(patch.status)) throw Object.assign(new Error("狀態只能是 待處理、處理中 或 已結案"), { status: 400 });
+      sets.push("status = ?", "closed_at = ?");
+      args.push(patch.status, patch.status === "已結案" ? now : null);
+      if (patch.status !== row.status) changes.push("狀態 " + row.status + " → " + patch.status);
+    }
+    let level = row.level;
+    if (patch.level !== undefined && patch.level !== null && patch.level !== "") {
+      level = normalizeLevel(patch.level);
+      if (!level) throw Object.assign(new Error("等級只能是 S、A、B 或 C"), { status: 400 });
+      sets.push("level = ?");
+      args.push(level);
+      if (level !== row.level) changes.push("等級 " + row.level + "級 → " + level + "級");
+    }
+    if (patch.assignee !== undefined) { sets.push("assignee = ?"); args.push(cleanLabel(patch.assignee)); }
+    if (patch.note !== undefined) { sets.push("note = ?"); args.push(cleanText(patch.note).slice(0, 2000)); }
+    if (patch.category !== undefined) { sets.push("category = ?"); args.push(cleanLabel(patch.category)); }
+    if (patch.summary !== undefined) { sets.push("summary = ?"); args.push(cleanText(patch.summary).slice(0, 500)); }
+    if (patch.deadline !== undefined) {
+      if (patch.deadline === null || patch.deadline === "") {
+        sets.push("deadline = ?", "deadline_suggested = 1");
+        args.push(now + LEVEL_DEADLINE_MS[level]);
+      } else {
+        const t = typeof patch.deadline === "number" ? patch.deadline : Date.parse(String(patch.deadline));
+        if (!Number.isFinite(t)) throw Object.assign(new Error("期限格式不正確"), { status: 400 });
+        sets.push("deadline = ?", "deadline_suggested = 0");
+        args.push(Math.round(t));
+      }
+    } else if (level !== row.level && row.deadline_suggested && row.status !== "已結案") {
+      sets.push("deadline = ?");
+      args.push(now + LEVEL_DEADLINE_MS[level]);
+    }
+    if (!sets.length) throw Object.assign(new Error("沒有可更新的欄位"), { status: 400 });
+    if (changes.length) history.push({ at: now, source: "staff", by: actor, change: changes.join("；") });
+    sets.push("history = ?", "updated_at = ?");
+    args.push(JSON.stringify(history.slice(-50)), now, row.id);
+    this.ctx.storage.sql.exec("UPDATE complaints SET " + sets.join(", ") + " WHERE id = ?", ...args);
+    if (changes.length) this.addMessage(row.thread_id, "system", "", (actor || "客服") + " 更新客訴紀錄：" + changes.join("；"), now);
+    const updated = rows(this.ctx.storage.sql.exec("SELECT * FROM complaints WHERE id = ?", row.id))[0];
+    return { ok: true, complaint: publicComplaint(updated) };
+  }
+
+  // Staff sets or changes a thread's complaint level from 訊息中心.
+  setThreadComplaint(threadId, body = {}, actor = "") {
+    const thread = this.thread(threadId);
+    const level = normalizeLevel(body.level);
+    if (!level) throw Object.assign(new Error("等級只能是 S、A、B 或 C"), { status: 400 });
+    const result = this.recordComplaint(thread, {
+      level,
+      category: cleanLabel(body.category),
+      summary: cleanText(body.summary).slice(0, 500),
+      customerText: ""
+    }, "staff", actor);
+    const row = rows(this.ctx.storage.sql.exec("SELECT * FROM complaints WHERE id = ?", result.id))[0];
+    return { ok: true, action: result.action, complaint: publicComplaint(row) };
+  }
+
+  deleteComplaint(id) {
+    const row = rows(this.ctx.storage.sql.exec("SELECT id, thread_id FROM complaints WHERE id = ?", String(id)))[0];
+    if (!row) throw Object.assign(new Error("找不到這筆客訴紀錄"), { status: 404 });
+    this.ctx.storage.sql.exec("DELETE FROM complaints WHERE id = ?", row.id);
+    return { ok: true, id: row.id, threadId: row.thread_id };
   }
 
   async seedDemo() {
@@ -722,4 +977,72 @@ function timingSafeHexEqual(a, b) {
   const y = new TextEncoder().encode(String(b));
   if (x.byteLength !== y.byteLength) return false;
   return crypto.subtle.timingSafeEqual(x, y);
+}
+
+// 客訴分級 (owner's table):
+// S級 涉及住都中心/公會申訴、重大爭議、高風險法務或媒體風險案件
+// A級 重大損失、嚴重服務疏失、重複/升級客訴
+// B級 業務服務爭議、處理延遲、補件/行政爭議
+// C級 一般服務不滿、回覆效率、溝通協調等
+const LEVELS = ["S", "A", "B", "C"];
+const LEVEL_RANK = { C: 1, B: 2, A: 3, S: 4 };
+const COMPLAINT_STATUSES = ["待處理", "處理中", "已結案"];
+// Suggested default handling deadlines (hours), counted from when the complaint is recorded.
+const LEVEL_DEADLINE_HOURS = { S: 24, A: 48, B: 72, C: 120 };
+const LEVEL_DEADLINE_MS = Object.fromEntries(Object.entries(LEVEL_DEADLINE_HOURS).map(([k, h]) => [k, h * 60 * 60 * 1000]));
+
+function normalizeLevel(value) {
+  const text = String(value ?? "").trim().toUpperCase().replace(/級$/, "").trim();
+  return LEVELS.includes(text) ? text : "";
+}
+
+function higherLevel(a, b) {
+  return (LEVEL_RANK[a] || 0) >= (LEVEL_RANK[b] || 0) ? a : b;
+}
+
+// Returns { level, category, summary, customerText } or null when the complaint is absent/invalid.
+function parseComplaint(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const level = normalizeLevel(value.level);
+  if (!level) return null;
+  return {
+    level,
+    category: cleanLabel(value.category),
+    summary: cleanText(value.summary).slice(0, 500),
+    customerText: cleanText(value.customerText ?? "").slice(0, 2000)
+  };
+}
+
+function parseHistory(text) {
+  try {
+    const data = JSON.parse(text || "[]");
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+function publicComplaint(row) {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    displayName: row.display_name || "",
+    scope: row.scope,
+    level: row.level,
+    category: row.category || "",
+    summary: row.summary || "",
+    customerText: row.customer_text || "",
+    status: row.status,
+    assignee: row.assignee || "",
+    note: row.note || "",
+    deadline: row.deadline || null,
+    deadlineSuggested: Boolean(row.deadline_suggested),
+    source: row.source,
+    occurrences: Number(row.occurrences) || 1,
+    repeat: Boolean(row.repeat_flag),
+    history: parseHistory(row.history),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    closedAt: row.closed_at || null
+  };
 }
