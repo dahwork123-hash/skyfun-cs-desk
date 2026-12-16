@@ -21,7 +21,14 @@ const state = {
   collectionPageNo: 1,
   collectionMonth: "all",
   collectionFacets: { region: new Set(), status: new Set(), office: new Set(), city: new Set(), staff: new Set() },
-  arrears: null
+  arrears: null,
+  kb: null,
+  kbInbox: null,
+  kbQuery: "",
+  kbCategory: "",
+  kbStatus: "",
+  kbView: "entries",
+  kbPageNo: 1
 };
 
 const $ = (id) => document.getElementById(id);
@@ -736,6 +743,183 @@ function openCollectionCase(id) {
   openDialog("caseModal");
 }
 
+const KB_PASS_KEY = "xinghong-kb.sessionPassword";
+const KB_FILES = {
+  kb: "https://dahwork123-hash.github.io/xinghong-kb/data/kb.enc.json",
+  inbox: "https://dahwork123-hash.github.io/xinghong-kb/data/unanswered.enc.json"
+};
+
+function kbBytes(value) {
+  const bin = atob(String(value).replace(/\s+/g, ""));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function decryptKb(blob, password) {
+  if (!blob || blob.format !== "xinghong-kb-enc-v1" || blob.cipher !== "AES-GCM") throw new Error("資料格式不對，無法解開。");
+  const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: kbBytes(blob.salt), iterations: Number(blob.iterations), hash: "SHA-256" },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["decrypt"]
+  );
+  try {
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: kbBytes(blob.iv) }, key, kbBytes(blob.ciphertext));
+    return JSON.parse(new TextDecoder().decode(plain));
+  } catch {
+    throw new Error("密碼不正確，請再試一次。");
+  }
+}
+
+function kbRich(text) {
+  const source = String(text || "");
+  const re = /https?:\/\/[^\s<>"']+/g;
+  let html = "";
+  let last = 0;
+  let match;
+  while ((match = re.exec(source))) {
+    html += esc(source.slice(last, match.index));
+    const raw = match[0];
+    const url = raw.replace(/[)）\]】.,，。；;]+$/g, "");
+    html += `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`;
+    if (url.length < raw.length) html += esc(raw.slice(url.length));
+    last = match.index + raw.length;
+  }
+  return html + esc(source.slice(last));
+}
+
+function kbWhen(iso) {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+}
+
+function kbBadge(status) {
+  const kind = status === "確認" || status === "已補進知識庫" ? "b-green" : status === "不用補" ? "b-gray" : "b-orange";
+  return `<span class="badge ${kind}">${esc(status || "—")}</span>`;
+}
+
+function showKnowledgeLock(message = "") {
+  $("knowledgeLock").hidden = false;
+  $("knowledgeApp").hidden = true;
+  $("knowledgeTools").hidden = true;
+  $("knowledgeLockMsg").hidden = !message;
+  $("knowledgeLockMsg").textContent = message;
+}
+
+async function unlockKnowledge(password) {
+  const [kbFile, inboxFile] = await Promise.all([
+    fetch(KB_FILES.kb, { cache: "no-store" }).then((response) => { if (!response.ok) throw new Error("知識庫檔案載入失敗"); return response.json(); }),
+    fetch(KB_FILES.inbox, { cache: "no-store" }).then((response) => { if (!response.ok) throw new Error("未收錄問題載入失敗"); return response.json(); })
+  ]);
+  const kb = await decryptKb(kbFile, password);
+  const inbox = await decryptKb(inboxFile, password);
+  if (!kb || !Array.isArray(kb.entries) || !inbox || !Array.isArray(inbox.items)) throw new Error("資料格式不對，無法解開。");
+  state.kb = kb;
+  state.kbInbox = inbox;
+  sessionStorage.setItem(KB_PASS_KEY, password);
+  $("knowledgePassword").value = "";
+  $("knowledgeSub").textContent = `星鴻知識庫・${kb.entries.length} 筆・更新 ${kbWhen(kb.meta?.updatedAt)}。這裡只閱讀，修改仍在知識庫完成。`;
+  renderKnowledge();
+}
+
+async function openKnowledgePage() {
+  if (state.kb) {
+    renderKnowledge();
+    return;
+  }
+  const saved = sessionStorage.getItem(KB_PASS_KEY) || "";
+  if (!saved) {
+    showKnowledgeLock();
+    return;
+  }
+  $("knowledgeLockMsg").hidden = false;
+  $("knowledgeLockMsg").textContent = "正在解開資料…";
+  try {
+    await unlockKnowledge(saved);
+  } catch (error) {
+    sessionStorage.removeItem(KB_PASS_KEY);
+    showKnowledgeLock(error.message);
+  }
+}
+
+function knowledgeEntries() {
+  const needle = state.kbQuery.trim().toLowerCase().replace(/\s+/g, "");
+  return [...state.kb.entries].sort((a, b) => {
+    const left = Number(String(a.id || "").replace(/\D/g, "")) || Number.MAX_SAFE_INTEGER;
+    const right = Number(String(b.id || "").replace(/\D/g, "")) || Number.MAX_SAFE_INTEGER;
+    return left - right || String(a.id).localeCompare(String(b.id));
+  }).filter((entry) => {
+    if (state.kbCategory && entry.category !== state.kbCategory) return false;
+    if (state.kbStatus && entry.status !== state.kbStatus) return false;
+    if (!needle) return true;
+    const hay = [entry.id, entry.question, entry.answer, entry.category, entry.sourceText, ...(entry.sources || [])].join("\n").toLowerCase().replace(/\s+/g, "");
+    return hay.includes(needle);
+  });
+}
+
+function renderKnowledge() {
+  $("knowledgeLock").hidden = true;
+  $("knowledgeApp").hidden = false;
+  $("knowledgeTools").hidden = false;
+  document.querySelectorAll("#knowledgeTabs button").forEach((button) => button.classList.toggle("active", button.dataset.kbView === state.kbView));
+  $("knowledgeEntries").hidden = state.kbView !== "entries";
+  $("knowledgeGuide").hidden = state.kbView !== "guide";
+  $("knowledgeInbox").hidden = state.kbView !== "inbox";
+  const entries = state.kb.entries;
+  const confirmed = entries.filter((entry) => entry.status === "確認").length;
+  const pending = entries.filter((entry) => entry.status === "待確認").length;
+  const categories = [];
+  entries.forEach((entry) => { if (entry.category && !categories.includes(entry.category)) categories.push(entry.category); });
+  $("knowledgeMetrics").innerHTML = [
+    ["", "全部條目", entries.length, "問答"],
+    ["確認", "確認", confirmed, "可直接引用"],
+    ["待確認", "待確認", pending, "還要再核對"],
+    ["cats", "分類", categories.length, "題庫分類"]
+  ].map(([key, label, value, small]) => {
+    const current = key !== "cats" && state.kbStatus === key && !state.kbCategory ? " is-current" : "";
+    if (key === "cats") return `<div class="card simple-summary-card"><span>${label}</span><b>${value}</b><small>${small}</small></div>`;
+    return `<button type="button" class="card simple-summary-card is-link${current}" data-kb-status="${key}"><span>${label}</span><b>${value}</b><small>${small}</small></button>`;
+  }).join("");
+  $("knowledgeCats").innerHTML = [`<button type="button" data-kb-category="" class="${state.kbCategory ? "" : "is-on"}">全部分類</button>`]
+    .concat(categories.map((category) => `<button type="button" data-kb-category="${esc(category)}" class="${state.kbCategory === category ? "is-on" : ""}">${esc(category.replace(/^[一二三四五六七八九十]+、/, ""))}</button>`))
+    .join("");
+  const visible = knowledgeEntries();
+  const pages = Math.max(1, Math.ceil(visible.length / 12));
+  state.kbPageNo = Math.min(Math.max(1, state.kbPageNo), pages);
+  const slice = visible.slice((state.kbPageNo - 1) * 12, state.kbPageNo * 12);
+  $("knowledgeSummary").textContent = `符合 ${visible.length} 筆`;
+  $("knowledgeList").innerHTML = slice.length ? slice.map((entry) => `<button type="button" class="kb-row" data-kb-id="${esc(entry.id)}">
+      <span class="kb-row-top"><span><span class="kb-id">${esc(entry.id)}</span> <b>${esc(entry.question)}</b></span>${kbBadge(entry.status)}</span>
+      <span class="kb-row-sub"><span class="badge b-gray">${esc(entry.category || "未分類")}</span><span class="kb-snippet">${esc(String(entry.answer || "").replace(/\s+/g, " ").slice(0, 88))}</span></span>
+    </button>`).join("") : `<div class="accounts-empty">這個條件目前沒有知識庫問題</div>`;
+  $("knowledgePager").innerHTML = `<span class="muted">第 ${state.kbPageNo} / ${pages} 頁</span>
+    <button class="btn ghost" type="button" data-kb-step="-1" ${state.kbPageNo <= 1 ? "disabled" : ""}>上一頁</button>
+    <button class="btn ghost" type="button" data-kb-step="1" ${state.kbPageNo >= pages ? "disabled" : ""}>下一頁</button>`;
+  const preamble = state.kb.preamble || { sections: [] };
+  $("knowledgeGuide").innerHTML = `<p class="kb-id">${esc(state.kb.meta?.org || "星鴻")}</p><h3>${esc(preamble.heading || "使用說明")}</h3><p>${esc(state.kb.meta?.title || "")}</p>${(preamble.sections || []).map((section) => `<section><h3>${esc(section.heading || "")}</h3><div class="kb-answer">${kbRich(section.body || "")}</div></section>`).join("")}`;
+  const items = [...state.kbInbox.items].sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  $("knowledgeInboxSummary").textContent = `共 ${items.length} 筆・這裡只閱讀`;
+  $("knowledgeInboxList").innerHTML = items.length ? items.map((item) => `<div class="kb-row">
+      <span class="kb-row-top"><span><span class="kb-id">${esc(kbWhen(item.createdAt))}</span> <b>${esc(item.question)}</b></span>${kbBadge(item.status)}</span>
+      ${item.note ? `<span class="kb-snippet">${esc(item.note)}</span>` : ""}
+    </div>`).join("") : `<div class="accounts-empty">目前沒有未收錄問題</div>`;
+}
+
+function openKnowledgeEntry(id) {
+  const entry = state.kb?.entries.find((item) => item.id === id);
+  if (!entry) return;
+  $("caseTitle").textContent = `${entry.id}｜${entry.question}`;
+  $("caseBody").innerHTML = `<p class="muted">${esc(entry.category || "未分類")}・更新 ${esc(kbWhen(entry.updatedAt))}・${kbBadge(entry.status)}</p>
+    <p>來源：${esc(entry.sourceText || (entry.sources || []).join("、") || "無")}</p>
+    <div class="kb-answer">${kbRich(entry.answer || "")}</div>`;
+  openDialog("caseModal");
+}
+
 $("nav").addEventListener("click", (event) => {
   const item = event.target.closest(".nav-item");
   if (!item) return;
@@ -747,19 +931,22 @@ $("nav").addEventListener("click", (event) => {
   const messages = page === "messages";
   const dashboard = page === "dashboard";
   const collection = page === "collection";
+  const knowledge = page === "knowledge";
   const accounts = page === "accounts" && state.user?.role === "admin";
   const complaints = page === "complaints";
   $("messagesPage").hidden = !messages;
   $("dashboardPage").hidden = !dashboard;
   $("collectionPage").hidden = !collection;
+  $("knowledgePage").hidden = !knowledge;
   $("accountsPage").hidden = !accounts;
   $("complaintsPage").hidden = !complaints;
-  $("otherPage").hidden = messages || accounts || complaints || dashboard || collection;
+  $("otherPage").hidden = messages || accounts || complaints || dashboard || collection || knowledge;
   if (dashboard) renderDashboard();
   if (collection) loadArrears().then(renderCollection).catch((error) => { $("collectionBody").innerHTML = `<tr><td colspan="12">${esc(error.message)}</td></tr>`; });
+  if (knowledge) openKnowledgePage().catch((error) => showKnowledgeLock(error.message));
   if (accounts) loadUsers();
   if (complaints) loadComplaints();
-  if (!messages && !accounts && !complaints && !dashboard && !collection) {
+  if (!messages && !accounts && !complaints && !dashboard && !collection && !knowledge) {
     $("otherTitle").textContent = navLabel(item);
     $("otherSub").textContent = item.dataset.desc || "正式收發都在訊息中心。";
   }
@@ -963,6 +1150,64 @@ $("collectionPager").addEventListener("click", (event) => {
 $("collectionBody").addEventListener("click", (event) => {
   const row = event.target.closest("[data-case]");
   if (row) openCollectionCase(row.dataset.case);
+});
+$("knowledgeLock").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const password = $("knowledgePassword").value.trim();
+  if (!password) return;
+  $("knowledgeUnlock").disabled = true;
+  $("knowledgeLockMsg").hidden = false;
+  $("knowledgeLockMsg").textContent = "正在解開資料…";
+  try {
+    await unlockKnowledge(password);
+  } catch (error) {
+    sessionStorage.removeItem(KB_PASS_KEY);
+    showKnowledgeLock(error.message);
+  } finally {
+    $("knowledgeUnlock").disabled = false;
+  }
+});
+$("knowledgeLockBtn").addEventListener("click", () => {
+  state.kb = null;
+  state.kbInbox = null;
+  sessionStorage.removeItem(KB_PASS_KEY);
+  showKnowledgeLock();
+});
+$("knowledgeTabs").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-kb-view]");
+  if (!button || !state.kb) return;
+  state.kbView = button.dataset.kbView;
+  renderKnowledge();
+});
+$("knowledgeMetrics").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-kb-status]");
+  if (!card) return;
+  state.kbStatus = card.dataset.kbStatus;
+  state.kbCategory = "";
+  state.kbPageNo = 1;
+  renderKnowledge();
+});
+$("knowledgeCats").addEventListener("click", (event) => {
+  const chip = event.target.closest("[data-kb-category]");
+  if (!chip) return;
+  state.kbCategory = chip.dataset.kbCategory;
+  state.kbPageNo = 1;
+  renderKnowledge();
+});
+$("knowledgeSearch").addEventListener("input", (event) => {
+  state.kbQuery = event.target.value;
+  state.kbPageNo = 1;
+  if (state.kb) renderKnowledge();
+});
+$("knowledgePager").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-kb-step]");
+  if (!button || button.disabled) return;
+  state.kbPageNo += Number(button.dataset.kbStep);
+  renderKnowledge();
+});
+$("knowledgeList").addEventListener("click", (event) => {
+  const row = event.target.closest("[data-kb-id]");
+  if (row) openKnowledgeEntry(row.dataset.kbId);
 });
 $("caseClose").addEventListener("click", () => closeDialog("caseModal"));
 $("caseModal").addEventListener("click", (event) => {
