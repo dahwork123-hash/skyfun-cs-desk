@@ -95,3 +95,15 @@ body {
   .desk-pane { min-height: 0; }
   .desk-panes.chat-open { min-height: calc(100dvh - 8rem); }
 }
+
+.auth-stack { width: min(440px, 100%); }
+.auth-stack .login-card { width: 100%; }
+.auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f0eee7; padding: 4px; border-radius: 12px; }
+.auth-tabs button { border: 0; border-radius: 9px; padding: 8px; background: transparent; color: var(--color-text-muted, var(--muted)); cursor: pointer; font: inherit; font-weight: 800; }
+.auth-tabs button.active { background: #2e302d; color: #fff; }
+.form-error.ok { color: #2f7d4f; }
+.accounts-card { padding: 8px 16px; overflow-x: auto; }
+.accounts-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.accounts-table th, .accounts-table td { text-align: left; padding: 10px 8px; border-bottom: 1px solid rgba(0,0,0,.06); white-space: nowrap; }
+.accounts-table .row-actions { display: flex; gap: 6px; }
+.accounts-empty { padding: 28px; text-align: center; color: var(--muted); }

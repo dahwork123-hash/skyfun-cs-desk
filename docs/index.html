@@ -17,12 +17,17 @@
 </head>
 <body>
   <div class="desk-login" id="login">
+    <div class="auth-stack">
     <form class="card" id="loginForm">
       <header class="card-header">
         <h1 class="card-title">社宅客服後台</h1>
         <p class="card-description">官方帳號的訊息會集中在這裡。公司回覆只從這個平台送出，並由 Grok Bot 先處理可自動回答的問題。</p>
       </header>
       <div class="card-body desk-fields">
+        <div class="auth-tabs">
+          <button type="button" class="active" id="showLoginTab">登入</button>
+          <button type="button" id="showRegisterTab">註冊</button>
+        </div>
         <label class="field">帳號
           <input class="input" id="username" autocomplete="username" required>
         </label>
@@ -32,9 +37,38 @@
         <p class="desk-error" id="loginError" hidden></p>
       </div>
       <footer class="card-footer">
-        <button class="btn btn-primary" type="submit">進入訊息中心</button>
+        <button class="btn btn-primary" type="submit">登入</button>
       </footer>
     </form>
+    <form class="card" id="registerForm" hidden>
+      <header class="card-header">
+        <h1 class="card-title">註冊帳號</h1>
+        <p class="card-description">註冊後需由管理員核准，才能登入使用。</p>
+      </header>
+      <div class="card-body desk-fields">
+        <div class="auth-tabs">
+          <button type="button" id="showLoginTab2">登入</button>
+          <button type="button" class="active" id="showRegisterTab2">註冊</button>
+        </div>
+        <label class="field">帳號
+          <input class="input" id="regUsername" autocomplete="username" minlength="3" maxlength="32" required>
+        </label>
+        <label class="field">姓名（可不填）
+          <input class="input" id="regName" autocomplete="name" maxlength="40">
+        </label>
+        <label class="field">密碼
+          <input class="input" id="regPassword" type="password" autocomplete="new-password" minlength="8" required>
+        </label>
+        <label class="field">確認密碼
+          <input class="input" id="regConfirm" type="password" autocomplete="new-password" minlength="8" required>
+        </label>
+        <p class="desk-error form-error" id="registerMsg"></p>
+      </div>
+      <footer class="card-footer">
+        <button class="btn btn-primary" type="submit">送出註冊</button>
+      </footer>
+    </form>
+    </div>
   </div>
 
   <div class="shell" id="app" hidden>
@@ -49,6 +83,7 @@
         <a class="nav-item" href="#intake" data-page="desk">合約收件</a>
         <a class="nav-item" href="#collection" data-page="desk">催收進度</a>
         <a class="nav-item" href="#automation" data-page="desk">自動推播</a>
+        <a class="nav-item" href="#accounts" data-page="accounts" id="accountsNav" hidden>帳號管理</a>
       </nav>
       <label class="field desk-account">客服姓名
         <input class="input input-sm" id="agentName" maxlength="40" value="客服" autocomplete="name">
@@ -142,6 +177,17 @@
         </div>
       </section>
 
+      <section class="desk-stage" id="accountsPage" hidden>
+        <header class="desk-page-head">
+          <div>
+            <h1 class="heading">帳號管理</h1>
+            <p class="desk-sub">核准新註冊的帳號，或停用、刪除帳號。只有管理員看得到這一頁。</p>
+          </div>
+          <button class="btn" id="reloadUsers" type="button">重新整理</button>
+        </header>
+        <div class="sheet accounts-card"><div id="usersTable"></div></div>
+      </section>
+
       <section class="desk-stage" id="otherPage" hidden>
         <header class="desk-page-head">
           <h1 class="heading" id="otherTitle">模組</h1>
@@ -169,6 +215,7 @@
           <a class="nav-item" href="#intake" data-page="desk">合約收件</a>
           <a class="nav-item" href="#collection" data-page="desk">催收進度</a>
           <a class="nav-item" href="#automation" data-page="desk">自動推播</a>
+          <a class="nav-item" href="#accounts" data-page="accounts" hidden>帳號管理</a>
         </nav>
       </div>
       <button type="button" class="btn btn-quiet btn-square btn-sm dialog-close" commandfor="shell-nav" command="close" aria-label="關閉選單">

@@ -6,6 +6,7 @@ const AUDIENCES = ["未綁定", "房東", "房客", "新客戶"];
 const SCOPES = ["公司件", "業務件"];
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const AI_WAIT_MS = 45 * 1000;
+const PBKDF2_ITERATIONS = 100000;
 
 function rows(cursor) {
   return cursor.toArray();
@@ -19,6 +20,19 @@ export class Desk extends DurableObject {
         token TEXT PRIMARY KEY,
         expires_at INTEGER NOT NULL
       )`);
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS users (
+        username TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL DEFAULT '',
+        salt TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        iterations INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      const sessionCols = this.ctx.storage.sql.exec("PRAGMA table_info(sessions)").toArray().map((c) => c.name);
+      if (!sessionCols.includes("username")) this.ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN username TEXT NOT NULL DEFAULT ''");
+      if (!sessionCols.includes("role")) this.ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT ''");
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS login_attempts (
         ip TEXT PRIMARY KEY,
         fails INTEGER NOT NULL,
@@ -60,6 +74,81 @@ export class Desk extends DurableObject {
     });
   }
 
+  async register({ username, password, displayName }) {
+    const name = String(username || "").trim();
+    const pass = String(password || "");
+    if (!/^[A-Za-z0-9_.-]{3,32}$/.test(name)) {
+      throw Object.assign(new Error("帳號需為 3～32 個英文字母、數字或 _ . -"), { status: 400 });
+    }
+    if (name.toLowerCase() === "admin") throw Object.assign(new Error("這個帳號不能註冊"), { status: 400 });
+    if (pass.length < 8 || pass.length > 128) throw Object.assign(new Error("密碼長度需為 8～128 個字元"), { status: 400 });
+    const existing = rows(this.ctx.storage.sql.exec("SELECT username FROM users WHERE username = ?", name))[0];
+    if (existing) throw Object.assign(new Error("這個帳號已經有人使用"), { status: 409 });
+    const salt = new Uint8Array(16);
+    crypto.getRandomValues(salt);
+    const hash = await pbkdf2(pass, salt, PBKDF2_ITERATIONS);
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO users (username, display_name, salt, hash, iterations, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+      name,
+      cleanLabel(displayName),
+      toHex(salt),
+      toHex(hash),
+      PBKDF2_ITERATIONS,
+      now,
+      now
+    );
+    return { ok: true, status: "pending", message: "註冊完成，請等待管理員核准後再登入。" };
+  }
+
+  // Returns { ok, role, reason } ; reason is pending | disabled | invalid.
+  async verifyUser(username, password) {
+    const name = String(username || "").trim();
+    const pass = String(password || "");
+    const user = name ? rows(this.ctx.storage.sql.exec("SELECT * FROM users WHERE username = ?", name))[0] : null;
+    if (!user) {
+      // Spend similar time as a real check so missing accounts are not obvious.
+      await pbkdf2(pass, new Uint8Array(16), PBKDF2_ITERATIONS);
+      return { ok: false, reason: "invalid" };
+    }
+    const hash = await pbkdf2(pass, fromHex(user.salt), Number(user.iterations) || PBKDF2_ITERATIONS);
+    if (!timingSafeHexEqual(toHex(hash), user.hash)) return { ok: false, reason: "invalid" };
+    if (user.status === "pending") return { ok: false, reason: "pending" };
+    if (user.status !== "approved") return { ok: false, reason: "disabled" };
+    return { ok: true, role: "user", username: user.username };
+  }
+
+  listUsers() {
+    return rows(this.ctx.storage.sql.exec(
+      "SELECT username, display_name, status, created_at, updated_at FROM users ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, created_at DESC"
+    )).map((u) => ({
+      username: u.username,
+      displayName: u.display_name || "",
+      status: u.status,
+      createdAt: u.created_at,
+      updatedAt: u.updated_at
+    }));
+  }
+
+  setUserStatus(username, status) {
+    if (status !== "approved" && status !== "disabled") throw Object.assign(new Error("狀態不正確"), { status: 400 });
+    const name = String(username || "");
+    const user = rows(this.ctx.storage.sql.exec("SELECT username FROM users WHERE username = ?", name))[0];
+    if (!user) throw Object.assign(new Error("找不到這個帳號"), { status: 404 });
+    this.ctx.storage.sql.exec("UPDATE users SET status = ?, updated_at = ? WHERE username = ?", status, Date.now(), name);
+    if (status === "disabled") this.ctx.storage.sql.exec("DELETE FROM sessions WHERE username = ?", name);
+    return { ok: true, username: name, status };
+  }
+
+  deleteUser(username) {
+    const name = String(username || "");
+    const user = rows(this.ctx.storage.sql.exec("SELECT username FROM users WHERE username = ?", name))[0];
+    if (!user) throw Object.assign(new Error("找不到這個帳號"), { status: 404 });
+    this.ctx.storage.sql.exec("DELETE FROM sessions WHERE username = ?", name);
+    this.ctx.storage.sql.exec("DELETE FROM users WHERE username = ?", name);
+    return { ok: true, username: name };
+  }
+
   flags() {
     return {
       line: Boolean(this.env.LINE_CHANNEL_SECRET && this.env.LINE_CHANNEL_ACCESS_TOKEN),
@@ -93,23 +182,37 @@ export class Desk extends DurableObject {
     this.ctx.storage.sql.exec("DELETE FROM login_attempts WHERE ip = ?", ip);
   }
 
-  createSession() {
+  createSession(username, role) {
     const bytes = new Uint8Array(32);
     crypto.getRandomValues(bytes);
     const token = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-    this.ctx.storage.sql.exec("INSERT INTO sessions (token, expires_at) VALUES (?, ?)", token, Date.now() + SESSION_MS);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO sessions (token, expires_at, username, role) VALUES (?, ?, ?, ?)",
+      token,
+      Date.now() + SESSION_MS,
+      username,
+      role
+    );
     return token;
   }
 
+  // Returns { username, role, displayName } for a valid session, otherwise null.
+  // Sessions created before accounts existed carry no user and are rejected.
   checkSession(token) {
-    if (!token || token.length < 32) return false;
-    const row = rows(this.ctx.storage.sql.exec("SELECT expires_at FROM sessions WHERE token = ?", token))[0];
-    if (!row) return false;
-    if (row.expires_at < Date.now()) {
+    if (!token || token.length < 32) return null;
+    const row = rows(this.ctx.storage.sql.exec("SELECT expires_at, username, role FROM sessions WHERE token = ?", token))[0];
+    if (!row) return null;
+    if (row.expires_at < Date.now() || !row.username) {
       this.ctx.storage.sql.exec("DELETE FROM sessions WHERE token = ?", token);
-      return false;
+      return null;
     }
-    return true;
+    if (row.role === "admin") return { username: row.username, role: "admin", displayName: "管理員" };
+    const user = rows(this.ctx.storage.sql.exec("SELECT display_name, status FROM users WHERE username = ?", row.username))[0];
+    if (!user || user.status !== "approved") {
+      this.ctx.storage.sql.exec("DELETE FROM sessions WHERE token = ?", token);
+      return null;
+    }
+    return { username: row.username, role: "user", displayName: user.display_name || row.username };
   }
 
   logout(token) {
@@ -596,4 +699,27 @@ async function linePost(env, url, body) {
     // Keep the status-based message when LINE does not return JSON.
   }
   return { ok: false, error: message };
+}
+
+function toHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function fromHex(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+async function pbkdf2(password, salt, iterations) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
+  return new Uint8Array(bits);
+}
+
+function timingSafeHexEqual(a, b) {
+  const x = new TextEncoder().encode(String(a));
+  const y = new TextEncoder().encode(String(b));
+  if (x.byteLength !== y.byteLength) return false;
+  return crypto.subtle.timingSafeEqual(x, y);
 }

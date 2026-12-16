@@ -13,7 +13,8 @@ const state = {
   webhookUrl: "",
   selectedId: "",
   detail: null,
-  sending: false
+  sending: false,
+  user: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -63,6 +64,48 @@ function showLogin(message = "") {
 function showApp() {
   $("login").hidden = true;
   $("app").hidden = false;
+}
+
+function showAuthTab(which) {
+  $("loginForm").hidden = which !== "login";
+  $("registerForm").hidden = which !== "register";
+}
+
+function applyUser(user) {
+  state.user = user || null;
+  const admin = state.user?.role === "admin";
+  document.querySelectorAll('[data-page="accounts"]').forEach((item) => { item.hidden = !admin; });
+  if (state.user) {
+    const name = state.user.displayName || state.user.username;
+    $("agentName").value = name;
+    const avatar = $("avatar");
+    if (avatar) avatar.textContent = name.slice(0, 1) || "客";
+  }
+  if (!admin && !$("accountsPage").hidden) $("nav").querySelector('[data-page="messages"]').click();
+}
+
+const USER_STATUS = { pending: "待核准", approved: "已核准", disabled: "已停用" };
+
+async function loadUsers() {
+  const box = $("usersTable");
+  try {
+    const data = await api("/api/users");
+    const users = data.users || [];
+    if (!users.length) {
+      box.innerHTML = `<div class="accounts-empty">目前沒有註冊的帳號</div>`;
+      return;
+    }
+    box.innerHTML = `<table class="accounts-table"><thead><tr><th>帳號</th><th>姓名</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
+      <td>${esc(u.username)}</td><td>${esc(u.displayName || "—")}</td><td>${esc(USER_STATUS[u.status] || u.status)}</td>
+      <td>${esc(new Date(u.createdAt).toLocaleString("zh-TW", { hour12: false }))}</td>
+      <td><div class="row-actions">
+        ${u.status !== "approved" ? `<button class="btn btn-primary btn-sm" type="button" data-user="${esc(u.username)}" data-action="approve">核准</button>` : ""}
+        ${u.status !== "disabled" ? `<button class="btn btn-sm" type="button" data-user="${esc(u.username)}" data-action="disable">停用</button>` : ""}
+        <button class="btn btn-sm" type="button" data-user="${esc(u.username)}" data-action="delete">刪除</button>
+      </div></td></tr>`).join("")}</tbody></table>`;
+  } catch (error) {
+    box.innerHTML = `<div class="accounts-empty">${esc(error.message)}</div>`;
+  }
 }
 
 function formatWait(from) {
@@ -233,6 +276,7 @@ async function refresh() {
   state.unread = data.unread || {};
   state.flags = data.flags || {};
   state.webhookUrl = data.webhookUrl || "";
+  if (data.user) applyUser(data.user);
   renderCounts();
   renderList();
   const selected = state.threads.find((thread) => thread.id === state.selectedId);
@@ -293,11 +337,60 @@ $("loginForm").addEventListener("submit", async (event) => {
     state.token = data.token;
     localStorage.setItem("csToken", state.token);
     $("password").value = "";
+    applyUser(data.user);
     showApp();
     await refresh();
     renderChat();
   } catch (error) {
     $("loginError").textContent = error.message;
+  }
+});
+
+$("showLoginTab").addEventListener("click", () => showAuthTab("login"));
+$("showLoginTab2").addEventListener("click", () => showAuthTab("login"));
+$("showRegisterTab").addEventListener("click", () => showAuthTab("register"));
+$("showRegisterTab2").addEventListener("click", () => showAuthTab("register"));
+
+$("registerForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const msg = $("registerMsg");
+  msg.classList.remove("ok");
+  if ($("regPassword").value !== $("regConfirm").value) {
+    msg.textContent = "兩次輸入的密碼不一致";
+    return;
+  }
+  msg.textContent = "送出中…";
+  try {
+    const data = await api("/api/register", {
+      method: "POST",
+      body: JSON.stringify({
+        username: $("regUsername").value.trim(),
+        displayName: $("regName").value.trim(),
+        password: $("regPassword").value,
+        confirm: $("regConfirm").value
+      })
+    });
+    $("regPassword").value = "";
+    $("regConfirm").value = "";
+    msg.classList.add("ok");
+    msg.textContent = data.message || "註冊完成，請等待管理員核准後再登入。";
+  } catch (error) {
+    msg.textContent = error.message;
+  }
+});
+
+$("reloadUsers").addEventListener("click", () => loadUsers());
+$("usersTable").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const { user, action } = button.dataset;
+  if (action === "delete" && !confirm(`確定要刪除帳號「${user}」嗎？`)) return;
+  try {
+    await api(`/api/users/${encodeURIComponent(user)}/${action}`, { method: "POST", body: "{}" });
+    toast({ approve: "已核准", disable: "已停用", delete: "已刪除" }[action]);
+    await loadUsers();
+  } catch (error) {
+    toast(error.message);
   }
 });
 
@@ -312,8 +405,11 @@ document.querySelectorAll(".nav").forEach((nav) => nav.addEventListener("click",
     else link.removeAttribute("aria-current");
   });
   const messages = page === "messages";
+  const accounts = page === "accounts" && state.user?.role === "admin";
   $("messagesPage").hidden = !messages;
-  $("otherPage").hidden = messages;
+  $("accountsPage").hidden = !accounts;
+  $("otherPage").hidden = messages || accounts;
+  if (accounts) loadUsers();
   $("otherTitle").textContent = item.textContent.trim();
   $("navTitle").textContent = item.textContent.trim();
   $("shell-nav").close();
@@ -455,6 +551,8 @@ $("settings").addEventListener("click", (event) => {
   api("/api/logout", { method: "POST", body: "{}" }).catch(() => {});
   state.token = "";
   localStorage.removeItem("csToken");
+  state.user = null;
+  showAuthTab("login");
   $("settings").close();
   showLogin();
 });
