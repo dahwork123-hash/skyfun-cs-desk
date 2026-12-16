@@ -20,6 +20,7 @@ const state = {
   collectionQuery: "",
   collectionPageNo: 1,
   collectionMonth: "all",
+  collectionFacets: { region: new Set(), status: new Set(), office: new Set(), city: new Set(), staff: new Set() },
   arrears: null
 };
 
@@ -597,6 +598,45 @@ function dueMonth(row) {
   return String(row.dueDate || "").replace(/\//g, "-").slice(0, 7);
 }
 
+function uniqueSorted(lines, key) {
+  return [...new Set(lines.map((row) => row[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh-Hant"));
+}
+
+function renderCollectionFilters() {
+  const host = $("collectionFilters");
+  if (host.dataset.ready || !state.arrears) return;
+  const lines = state.arrears.lines;
+  const regionOrder = ["北區", "桃園區", "中區", "台南區", "高雄區", "未歸類", "業務支援管理部"];
+  const regions = uniqueSorted(lines, "region").sort((a, b) => regionOrder.indexOf(a) - regionOrder.indexOf(b));
+  const statuses = ["已繳款", "未處理完成", "未繳款", "預計送法務部"].filter((item) => lines.some((row) => row.status === item));
+  const groups = [
+    ["region", "管理區域", regions],
+    ["status", "催收狀態", statuses],
+    ["office", "營業處", uniqueSorted(lines, "office")],
+    ["city", "物件縣市", uniqueSorted(lines, "city")],
+    ["staff", "代管人員", uniqueSorted(lines, "staff")]
+  ];
+  host.innerHTML = groups.map(([key, label, values]) => `<section class="card collection-filter">
+      <header><h3>${label}</h3><button type="button" class="is-all" data-clear="${key}">全部</button></header>
+      <div class="collection-filter-chips">${values.map((value) => `<button type="button" data-facet="${key}" data-value="${esc(value)}">${esc(value)}</button>`).join("")}</div>
+    </section>`).join("");
+  host.dataset.ready = "1";
+}
+
+function syncCollectionFacets() {
+  document.querySelectorAll("#collectionFilters [data-clear]").forEach((button) => {
+    button.classList.toggle("is-all", state.collectionFacets[button.dataset.clear].size === 0);
+  });
+  document.querySelectorAll("#collectionFilters [data-facet]").forEach((button) => {
+    button.classList.toggle("is-on", state.collectionFacets[button.dataset.facet].has(button.dataset.value));
+  });
+}
+
+function matchesCollectionFacets(row) {
+  const facets = state.collectionFacets;
+  return ["region", "status", "office", "city", "staff"].every((key) => !facets[key].size || facets[key].has(row[key] || ""));
+}
+
 async function loadArrears() {
   if (state.arrears) return state.arrears;
   const response = await fetch("data/arrears.json");
@@ -611,10 +651,12 @@ function renderCollection() {
     box.innerHTML = `<tr><td colspan="12">催收資料載入中…</td></tr>`;
     return;
   }
+  renderCollectionFilters();
   const monthRows = state.collectionMonth === "all"
     ? state.arrears.lines
     : state.arrears.lines.filter((row) => dueMonth(row) === state.collectionMonth);
-  const open = monthRows.filter((row) => collectionPay(row).key !== "paid");
+  const scoped = monthRows.filter((row) => ["region", "office", "city", "staff"].every((key) => !state.collectionFacets[key].size || state.collectionFacets[key].has(row[key] || "")));
+  const open = scoped.filter((row) => collectionPay(row).key !== "paid");
   const unpaid = open.filter((row) => collectionPay(row).key === "unpaid");
   const manager = open.filter((row) => collectionStage(row).key === "manager");
   const debt = open.reduce((sum, row) => sum + Number(row.arrears || 0), 0);
@@ -630,8 +672,12 @@ function renderCollection() {
     return `<button type="button" class="card simple-summary-card is-link${current}" data-filter="${key}"><span>${label}</span><b>${value}</b><small>${small}</small><i class="simple-summary-icon">${icon}</i></button>`;
   }).join("");
   const query = state.collectionQuery.trim();
-  let visible = state.collectionFilter === "unpaid" ? unpaid : state.collectionFilter === "manager" ? manager : open;
-  if (query) visible = visible.filter((row) => `${row.caseId}${row.address}${row.tenant}${row.staff}${row.note}`.includes(query));
+  const statusChosen = state.collectionFacets.status.size > 0;
+  let visible = monthRows.filter(matchesCollectionFacets);
+  if (!statusChosen) visible = visible.filter((row) => collectionPay(row).key !== "paid");
+  if (state.collectionFilter === "unpaid") visible = visible.filter((row) => collectionPay(row).key === "unpaid");
+  if (state.collectionFilter === "manager") visible = visible.filter((row) => collectionStage(row).key === "manager");
+  if (query) visible = visible.filter((row) => `${row.caseId}${row.address}${row.city}${row.tenant}${row.staff}${row.office}${row.note}`.includes(query));
   visible = [...visible].sort((a, b) => Number(b.days) - Number(a.days) || Number(b.arrears) - Number(a.arrears));
   const pages = Math.max(1, Math.ceil(visible.length / 12));
   state.collectionPageNo = Math.min(Math.max(1, state.collectionPageNo), pages);
@@ -876,6 +922,21 @@ $("settings").addEventListener("click", (event) => {
   showLogin();
 });
 
+$("collectionFilters").addEventListener("click", (event) => {
+  const clear = event.target.closest("[data-clear]");
+  const chip = event.target.closest("[data-facet]");
+  if (!clear && !chip) return;
+  if (clear) state.collectionFacets[clear.dataset.clear].clear();
+  else {
+    const picked = state.collectionFacets[chip.dataset.facet];
+    if (picked.has(chip.dataset.value)) picked.delete(chip.dataset.value);
+    else picked.add(chip.dataset.value);
+    if (chip.dataset.facet === "status") state.collectionFilter = "all";
+  }
+  syncCollectionFacets();
+  state.collectionPageNo = 1;
+  renderCollection();
+});
 $("collectionMetrics").addEventListener("click", (event) => {
   const card = event.target.closest("[data-filter]");
   if (!card) return;
