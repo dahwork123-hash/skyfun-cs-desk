@@ -17,6 +17,9 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/login") {
         return await login(request, env);
       }
+      if (request.method === "POST" && url.pathname === "/api/register") {
+        return await register(request, env);
+      }
       if (request.method === "POST" && url.pathname === "/api/logout") {
         const token = bearer(request);
         await desk(env).logout(token);
@@ -25,10 +28,32 @@ export default {
 
       const session = await requireSession(request, env);
       if (!session.ok) return session.response;
+      const me = session.user;
+
+      if (request.method === "GET" && url.pathname === "/api/me") {
+        return json({ user: me }, 200, request);
+      }
+      if (url.pathname === "/api/users" || url.pathname.startsWith("/api/users/")) {
+        if (me.role !== "admin") return json({ error: "只有管理員可以管理帳號" }, 403, request);
+        if (request.method === "GET" && url.pathname === "/api/users") {
+          return json({ users: await desk(env).listUsers() }, 200, request);
+        }
+        const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(approve|disable|delete))?$/);
+        if (userMatch && request.method === "POST") {
+          const username = decodeURIComponent(userMatch[1]);
+          const action = userMatch[2] || (await readJson(request)).action;
+          if (action === "approve") return json(await desk(env).setUserStatus(username, "approved"), 200, request);
+          if (action === "disable") return json(await desk(env).setUserStatus(username, "disabled"), 200, request);
+          if (action === "delete") return json(await desk(env).deleteUser(username), 200, request);
+          return json({ error: "不支援的帳號操作" }, 400, request);
+        }
+        return json({ error: "找不到這個功能" }, 404, request);
+      }
 
       if (request.method === "GET" && url.pathname === "/api/bootstrap") {
         const data = await desk(env).bootstrap(url.searchParams.get("scope") || "公司件");
         data.webhookUrl = `${url.origin}/line/webhook`;
+        data.user = me;
         return json(data, 200, request);
       }
       if (request.method === "GET" && url.pathname === "/api/health") {
@@ -45,12 +70,12 @@ export default {
         if (request.method === "GET" && !action) return json(await desk(env).getThread(id), 200, request);
         const body = request.method === "POST" ? await readJson(request) : {};
         if (request.method === "POST" && action === "read") return json(await desk(env).markRead(id), 200, request);
-        if (request.method === "POST" && action === "reply") return json(await desk(env).reply(id, body.text, body.assignee), 200, request);
-        if (request.method === "POST" && action === "takeover") return json(await desk(env).takeover(id, body.assignee), 200, request);
+        if (request.method === "POST" && action === "reply") return json(await desk(env).reply(id, body.text, actorName(me, body.assignee)), 200, request);
+        if (request.method === "POST" && action === "takeover") return json(await desk(env).takeover(id, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "release") return json(await desk(env).release(id), 200, request);
         if (request.method === "POST" && action === "normal") return json(await desk(env).markNormal(id), 200, request);
         if (request.method === "POST" && action === "meta") return json(await desk(env).updateMeta(id, body), 200, request);
-        if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, body.assignee), 200, request);
+        if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee)), 200, request);
       }
       return json({ error: "找不到這個功能" }, 404, request);
     } catch (error) {
@@ -144,24 +169,69 @@ async function login(request, env) {
   const ip = request.headers.get("CF-Connecting-IP") || "local";
   const stub = desk(env);
   await stub.assertLoginAllowed(ip);
-  const passwordOk = safeEqual(String(body.password || ""), env.CONSOLE_PASSWORD);
-  // Username check only applies once the CONSOLE_USERNAME secret is set.
-  const usernameOk = !env.CONSOLE_USERNAME || safeEqual(String(body.username || ""), env.CONSOLE_USERNAME);
-  if (!passwordOk || !usernameOk) {
+  const username = String(body.username || "").trim();
+  const password = String(body.password || "");
+  let role = "";
+  let account = username;
+  if (username.toLowerCase() === "admin") {
+    if (safeEqual(password, env.CONSOLE_PASSWORD)) {
+      role = "admin";
+      account = "admin";
+    }
+  } else {
+    const result = await stub.verifyUser(username, password);
+    if (result.ok) {
+      role = "user";
+      account = result.username;
+    } else if (result.reason === "pending" || result.reason === "disabled") {
+      // Correct password, but the account is not allowed in yet.
+      return json({ error: result.reason === "pending" ? "帳號待管理員核准" : "帳號已停用，請聯絡管理員" }, 403, request);
+    }
+  }
+  if (!role) {
     await stub.recordLoginFailure(ip);
-    return json({ error: env.CONSOLE_USERNAME ? "帳號或密碼不正確" : "密碼不正確" }, 401, request);
+    return json({ error: "帳號或密碼不正確" }, 401, request);
   }
   await stub.clearLoginFailures(ip);
-  const token = await stub.createSession();
-  return json({ token }, 200, request);
+  const token = await stub.createSession(account, role);
+  const user = await stub.checkSession(token);
+  return json({ token, user }, 200, request);
+}
+
+async function register(request, env) {
+  const body = await readJson(request);
+  const ip = request.headers.get("CF-Connecting-IP") || "local";
+  const stub = desk(env);
+  await stub.assertLoginAllowed(`reg:${ip}`);
+  // Count every registration attempt so one address cannot mass-register.
+  await stub.recordLoginFailure(`reg:${ip}`);
+  if (String(body.password || "") !== String(body.confirm ?? body.password ?? "")) {
+    return json({ error: "兩次輸入的密碼不一致" }, 400, request);
+  }
+  const result = await stub.register({
+    username: body.username,
+    password: body.password,
+    displayName: body.displayName ?? body.name ?? ""
+  });
+  return json(result, 200, request);
+}
+
+function actorName(me, fallback) {
+  if (!me) return fallback;
+  if (me.role === "admin") {
+    const label = String(fallback || "").trim();
+    return label && label !== "客服" ? `${label}（admin）` : "admin";
+  }
+  return me.displayName || me.username;
 }
 
 async function requireSession(request, env) {
   const token = bearer(request);
-  if (!token || !await desk(env).checkSession(token)) {
+  const user = token ? await desk(env).checkSession(token) : null;
+  if (!user) {
     return { ok: false, response: json({ error: "請先登入客服平台" }, 401, request) };
   }
-  return { ok: true };
+  return { ok: true, user };
 }
 
 async function verifyLineSignature(raw, signature, secret) {
