@@ -15,7 +15,12 @@ const state = {
   detail: null,
   sending: false,
   user: null,
-  dashboardMonth: ""
+  dashboardMonth: "",
+  collectionFilter: "all",
+  collectionQuery: "",
+  collectionPageNo: 1,
+  collectionMonth: "all",
+  arrears: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -567,6 +572,122 @@ $("usersTable").addEventListener("click", async (event) => {
   }
 });
 
+function money(value) {
+  return `${Number(value || 0).toLocaleString("zh-TW")} 元`;
+}
+
+function collectionPay(row) {
+  if (row.status === "已繳款" || Number(row.arrears) <= 0) return { label: "已繳款", badge: "b-green", key: "paid" };
+  if (Number(row.paid) > 0) return { label: "部分繳款", badge: "b-orange", key: "partial" };
+  return { label: "未繳款", badge: "b-red", key: "unpaid" };
+}
+
+function collectionStage(row) {
+  const text = `${row.status || ""}${row.note || ""}`;
+  if (/法務|主管/.test(text)) return { label: "主管／法務", badge: "b-red", key: "manager" };
+  if (Number(row.days) >= 15) return { label: "存證信函", badge: "b-red", key: "notice" };
+  if (Number(row.days) >= 8) return { label: "家訪貼單", badge: "b-orange", key: "visit" };
+  if (Number(row.days) >= 4) return { label: "AI 電話", badge: "b-orange", key: "ai" };
+  return { label: "LINE 催繳", badge: "b-gray", key: "line" };
+}
+
+function dueMonth(row) {
+  return String(row.dueDate || "").replace(/\//g, "-").slice(0, 7);
+}
+
+async function loadArrears() {
+  if (state.arrears) return state.arrears;
+  const response = await fetch("data/arrears.json");
+  if (!response.ok) throw new Error("催收資料載入失敗");
+  state.arrears = await response.json();
+  return state.arrears;
+}
+
+function renderCollection() {
+  const box = $("collectionBody");
+  if (!state.arrears) {
+    box.innerHTML = `<tr><td colspan="12">催收資料載入中…</td></tr>`;
+    return;
+  }
+  const monthRows = state.collectionMonth === "all"
+    ? state.arrears.lines
+    : state.arrears.lines.filter((row) => dueMonth(row) === state.collectionMonth);
+  const open = monthRows.filter((row) => collectionPay(row).key !== "paid");
+  const unpaid = open.filter((row) => collectionPay(row).key === "unpaid");
+  const manager = open.filter((row) => collectionStage(row).key === "manager");
+  const debt = open.reduce((sum, row) => sum + Number(row.arrears || 0), 0);
+  const cards = [
+    ["all", "未完成催收", String(open.length), "尚有欠款案件", "◷"],
+    ["unpaid", "完全未繳", String(unpaid.length), "尚無實收金額", "!"],
+    ["manager", "主管處理", String(manager.length), "已轉法務或主管", "↑"],
+    ["total", "欠款總額", debt.toLocaleString("zh-TW"), "元", "$"]
+  ];
+  $("collectionMetrics").innerHTML = cards.map(([key, label, value, small, icon]) => {
+    const current = key !== "total" && state.collectionFilter === key ? " is-current" : "";
+    if (key === "total") return `<div class="card simple-summary-card"><span>${label}</span><b>${value}</b><small>${small}</small><i class="simple-summary-icon">${icon}</i></div>`;
+    return `<button type="button" class="card simple-summary-card is-link${current}" data-filter="${key}"><span>${label}</span><b>${value}</b><small>${small}</small><i class="simple-summary-icon">${icon}</i></button>`;
+  }).join("");
+  const query = state.collectionQuery.trim();
+  let visible = state.collectionFilter === "unpaid" ? unpaid : state.collectionFilter === "manager" ? manager : open;
+  if (query) visible = visible.filter((row) => `${row.caseId}${row.address}${row.tenant}${row.staff}${row.note}`.includes(query));
+  visible = [...visible].sort((a, b) => Number(b.days) - Number(a.days) || Number(b.arrears) - Number(a.arrears));
+  const pages = Math.max(1, Math.ceil(visible.length / 12));
+  state.collectionPageNo = Math.min(Math.max(1, state.collectionPageNo), pages);
+  const slice = visible.slice((state.collectionPageNo - 1) * 12, state.collectionPageNo * 12);
+  $("collectionSummary").textContent = `共 ${visible.length} 筆・星鴻呆帳截至 ${state.arrears.asOf || "—"}`;
+  $("collectionCount").textContent = `${open.length} 件未完成`;
+  $("collectionSub").textContent = `星鴻呆帳截至 ${state.arrears.asOf || "—"}。案件、欠款與備註來自催收看板。`;
+  box.innerHTML = slice.length ? slice.map((row) => {
+    const pay = collectionPay(row);
+    const stage = collectionStage(row);
+    const note = String(row.note || "").replace(/\s+/g, " ").trim();
+    return `<tr data-case="${esc(row.caseId)}">
+      <td><span class="badge ${pay.badge}">${pay.label}</span></td>
+      <td><div class="collection-main">${esc(row.caseId)}</div></td>
+      <td><div class="collection-note" title="${esc(row.address)}">${esc(row.address || "—")}</div></td>
+      <td>${esc(row.tenant || "—")}</td>
+      <td><b>${Number(row.days) || 0} 天</b></td>
+      <td><span class="badge ${stage.badge}">${stage.label}</span></td>
+      <td>${money(row.receivable || row.rent)}</td>
+      <td>${esc(row.paidDate || "—")}</td>
+      <td>${money(row.paid)}</td>
+      <td><b>${money(row.arrears)}</b></td>
+      <td>${esc(row.staff || "—")}<div class="collection-sub">${esc(row.office || "")}</div></td>
+      <td><div class="collection-note" title="${esc(note)}">${esc(note || "—")}</div></td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="12"><div class="accounts-empty">這個條件目前沒有催收案件</div></td></tr>`;
+  $("collectionPager").innerHTML = `<span class="muted">第 ${state.collectionPageNo} / ${pages} 頁</span>
+    <button class="btn ghost" type="button" data-step="-1" ${state.collectionPageNo <= 1 ? "disabled" : ""}>上一頁</button>
+    <button class="btn ghost" type="button" data-step="1" ${state.collectionPageNo >= pages ? "disabled" : ""}>下一頁</button>`;
+  const select = $("collectionMonth");
+  if (select.options.length <= 1) {
+    const months = [...new Set(state.arrears.lines.map(dueMonth).filter(Boolean))].sort().reverse();
+    select.innerHTML = `<option value="all">全部期間</option>${months.map((month) => `<option value="${month}">${month.replace("-", " 年 ")} 月</option>`).join("")}`;
+    select.value = state.collectionMonth;
+  }
+}
+
+function openCollectionCase(id) {
+  const row = state.arrears?.lines.find((item) => item.caseId === id);
+  if (!row) return;
+  const pay = collectionPay(row);
+  const stage = collectionStage(row);
+  $("caseTitle").textContent = `催收案件｜${row.caseId}`;
+  $("caseBody").innerHTML = `<dl class="collection-kv">
+      <dt>繳款狀態</dt><dd><span class="badge ${pay.badge}">${pay.label}</span></dd>
+      <dt>催收階段</dt><dd><span class="badge ${stage.badge}">${stage.label}</span></dd>
+      <dt>承租人</dt><dd>${esc(row.tenant || "—")}</dd>
+      <dt>電話</dt><dd>${row.phone ? `<a href="tel:${esc(row.phone)}">${esc(row.phone)}</a>` : "—"}</dd>
+      <dt>地址</dt><dd>${esc(row.address || "—")}</dd>
+      <dt>合約期間</dt><dd>${esc(row.leaseStart || "—")} – ${esc(row.leaseEnd || "—")}</dd>
+      <dt>應收／實收</dt><dd>${money(row.receivable || row.rent)}／${money(row.paid)}</dd>
+      <dt>欠款金額</dt><dd>${money(row.arrears)}</dd>
+      <dt>欠租天數</dt><dd>${Number(row.days) || 0} 天・應收日 ${esc(row.dueDate || "—")}</dd>
+      <dt>代管人員</dt><dd>${esc(row.staff || "—")}・${esc(row.office || row.region || "")}</dd>
+    </dl><div class="collection-note-block">${esc(String(row.note || "沒有備註"))}</div>`;
+  openDialog("caseModal");
+}
+
 $("nav").addEventListener("click", (event) => {
   const item = event.target.closest(".nav-item");
   if (!item) return;
@@ -577,17 +698,20 @@ $("nav").addEventListener("click", (event) => {
   });
   const messages = page === "messages";
   const dashboard = page === "dashboard";
+  const collection = page === "collection";
   const accounts = page === "accounts" && state.user?.role === "admin";
   const complaints = page === "complaints";
   $("messagesPage").hidden = !messages;
   $("dashboardPage").hidden = !dashboard;
+  $("collectionPage").hidden = !collection;
   $("accountsPage").hidden = !accounts;
   $("complaintsPage").hidden = !complaints;
-  $("otherPage").hidden = messages || accounts || complaints || dashboard;
+  $("otherPage").hidden = messages || accounts || complaints || dashboard || collection;
   if (dashboard) renderDashboard();
+  if (collection) loadArrears().then(renderCollection).catch((error) => { $("collectionBody").innerHTML = `<tr><td colspan="12">${esc(error.message)}</td></tr>`; });
   if (accounts) loadUsers();
   if (complaints) loadComplaints();
-  if (!messages && !accounts && !complaints && !dashboard) {
+  if (!messages && !accounts && !complaints && !dashboard && !collection) {
     $("otherTitle").textContent = navLabel(item);
     $("otherSub").textContent = item.dataset.desc || "正式收發都在訊息中心。";
   }
@@ -748,6 +872,38 @@ $("settings").addEventListener("click", (event) => {
   showAuthTab("login");
   closeDialog("settings");
   showLogin();
+});
+
+$("collectionMetrics").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-filter]");
+  if (!card) return;
+  state.collectionFilter = card.dataset.filter;
+  state.collectionPageNo = 1;
+  renderCollection();
+});
+$("collectionSearch").addEventListener("input", (event) => {
+  state.collectionQuery = event.target.value;
+  state.collectionPageNo = 1;
+  renderCollection();
+});
+$("collectionMonth").addEventListener("change", (event) => {
+  state.collectionMonth = event.target.value;
+  state.collectionPageNo = 1;
+  renderCollection();
+});
+$("collectionPager").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-step]");
+  if (!button || button.disabled) return;
+  state.collectionPageNo += Number(button.dataset.step);
+  renderCollection();
+});
+$("collectionBody").addEventListener("click", (event) => {
+  const row = event.target.closest("[data-case]");
+  if (row) openCollectionCase(row.dataset.case);
+});
+$("caseClose").addEventListener("click", () => closeDialog("caseModal"));
+$("caseModal").addEventListener("click", (event) => {
+  if (event.target.id === "caseModal") closeDialog("caseModal");
 });
 
 $("dashboardPage").addEventListener("change", (event) => {

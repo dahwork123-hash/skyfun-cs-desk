@@ -507,6 +507,30 @@ button.simple-summary-card { width: 100%; color: inherit; }
   .simple-dashboard-summary, .simple-work-stats, .personal-performance-grid { grid-template-columns: 1fr; }
 }
 
+.collection-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.collection-metrics .simple-summary-card.is-current { outline: 2px solid #c59d51; background: #fffaf0; }
+.collection-sheet { padding: 8px 8px 14px; }
+.collection-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 10px 8px; }
+.collection-toolbar h3 { margin: 0 0 4px; }
+.collection-toolbar input { width: min(320px, 100%); border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 10px 12px; }
+.collection-table { width: 100%; border-collapse: collapse; min-width: 1280px; }
+.collection-table th, .collection-table td { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: 13px; vertical-align: middle; white-space: nowrap; }
+.collection-table td:nth-child(3), .collection-table td:nth-child(12) { white-space: normal; }
+.collection-table th { color: var(--muted); font-size: 12px; }
+.collection-table tbody tr { cursor: pointer; }
+.collection-table tbody tr:hover { background: #faf7f0; }
+.collection-main { font-weight: 900; }
+.collection-sub { margin-top: 4px; color: var(--muted); font-size: 12px; max-width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.collection-note { max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.collection-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 10px 0; }
+.collection-kv { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 0; margin: 0; }
+.collection-kv dt, .collection-kv dd { margin: 0; padding: 8px 0; border-bottom: 1px dashed var(--line); }
+.collection-kv dt { color: var(--muted); }
+.collection-kv dd { font-weight: 800; }
+.collection-note-block { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: #f7f3e9; line-height: 1.7; white-space: pre-wrap; }
+@media (max-width: 900px) { .collection-metrics { grid-template-columns: 1fr 1fr; } .collection-toolbar { align-items: stretch; flex-direction: column; } }
+@media (max-width: 480px) { .collection-metrics { grid-template-columns: 1fr; } }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .01ms !important;
