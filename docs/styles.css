@@ -306,10 +306,6 @@ button:active { transform: scale(.96); }
 .message-snippet { margin: 7px 0; color: #68675f; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .message-routing { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 9px; font-size: 11px; color: #75736b; }
 .message-routing b { color: #34352f; }
-.wait-time { font-variant-numeric: tabular-nums; font-weight: 900; }
-.wait-yellow { color: #9d6c00; }
-.wait-red { color: #a74234; }
-.wait-green { color: #4c7550; }
 
 .chat { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .chat-head { display: flex; align-items: center; gap: 10px; padding: 15px 18px; border-bottom: 1px solid var(--line); }

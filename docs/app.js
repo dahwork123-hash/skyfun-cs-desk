@@ -136,23 +136,18 @@ async function loadUsers() {
   }
 }
 
-function formatWait(from) {
-  const seconds = Math.max(0, Math.floor((Date.now() - from) / 1000));
-  return `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`;
-}
-
 function clock(at) {
   return new Date(at).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
 function visual(thread) {
-  if (thread.status === "ai") return { badge: "b-orange", item: "status-ai", wait: "", label: "AI 問答中" };
-  if (thread.status === "normal") return { badge: "b-gray", item: "status-normal", wait: "", label: "普通狀態" };
-  if (thread.accepted) return { badge: "b-green", item: "status-green", wait: "wait-green", label: "已由專人接手" };
+  if (thread.status === "ai") return { badge: "b-orange", item: "status-ai", label: "AI 問答中" };
+  if (thread.status === "normal") return { badge: "b-gray", item: "status-normal", label: "普通狀態" };
+  if (thread.accepted) return { badge: "b-green", item: "status-green", label: "已由專人接手" };
   const seconds = thread.queuedAt ? (Date.now() - thread.queuedAt) / 1000 : 0;
-  if (seconds >= 300) return { badge: "b-red", item: "status-red", wait: "wait-red", label: "尚未接手" };
-  if (seconds >= 180) return { badge: "b-orange", item: "status-yellow", wait: "wait-yellow", label: "再次提醒" };
-  return { badge: "b-gray", item: "status-normal", wait: "", label: "等待接案" };
+  if (seconds >= 300) return { badge: "b-red", item: "status-red", label: "尚未接手" };
+  if (seconds >= 180) return { badge: "b-orange", item: "status-yellow", label: "再次提醒" };
+  return { badge: "b-gray", item: "status-normal", label: "等待接案" };
 }
 
 function statusBadge(thread) {
@@ -227,9 +222,7 @@ function renderList() {
   }[state.status];
   $("list").innerHTML = list.length ? list.map((thread) => {
     const look = visual(thread);
-    const when = thread.status === "human" && thread.queuedAt
-      ? `<b class="wait-time ${look.wait}" data-queued="${thread.queuedAt}">等待 ${formatWait(thread.queuedAt)}</b>`
-      : `<b>${clock(thread.lastAt)}</b>`;
+    const showClock = !(thread.status === "human" && thread.queuedAt);
     return `<div class="message-item ${look.item}${thread.id === state.selectedId ? " is-selected" : ""}" data-id="${esc(thread.id)}" role="button" tabindex="0">
       <div class="message-item-top">
         <div>
@@ -241,7 +234,7 @@ function renderList() {
       <div class="message-snippet">${esc(thread.lastText || "尚無訊息")}</div>
       <div class="message-routing">
         <span>負責人員：<b>${esc(thread.assignee || "尚未指定")}</b></span>
-        <span>時間：${when}</span>
+        ${showClock ? `<span>時間：<b>${clock(thread.lastAt)}</b></span>` : "<span></span>"}
         <span>身分：<b>${esc(thread.audience || "未綁定")}</b></span>
         <span>${thread.unread ? "有未讀訊息" : "已讀"}</span>
       </div>
@@ -498,12 +491,6 @@ function settingsHtml() {
     <p>請在 LINE Developers 貼上這個網址並打開 Use webhook。到官方帳號後台關閉自動回應，公司同仁改由這個平台回覆。</p>
     <p>Grok Bot 例行任務請保存同一組 GROK_CALLBACK_SECRET，收到 webhook 後把回覆 POST 到平台的 /api/grok/reply。不要自己呼叫 LINE。</p>
     <button class="btn ghost" id="logout" type="button">登出</button>`;
-}
-
-function tick() {
-  document.querySelectorAll("[data-queued]").forEach((node) => {
-    node.textContent = `等待 ${formatWait(Number(node.dataset.queued))}`;
-  });
 }
 
 function closeMobileNav() {
@@ -1009,7 +996,6 @@ $("navBackdrop").addEventListener("click", closeMobileNav);
 $("agentName").addEventListener("change", () => localStorage.setItem("csAgent", agentName()));
 $("agentName").value = localStorage.getItem("csAgent") || "客服";
 
-setInterval(tick, 1000);
 setInterval(() => { if (state.token) refresh().catch(() => {}); }, 3000);
   setInterval(() => { if (state.token && complaintsVisible()) loadComplaints(); }, 15000);
 
