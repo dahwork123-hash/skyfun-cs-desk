@@ -109,6 +109,55 @@ export class Desk extends DurableObject {
         closed_at INTEGER
       )`);
       this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS complaints_thread ON complaints(thread_id, created_at)`);
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS repairs (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        scope TEXT NOT NULL DEFAULT '公司件',
+        case_kind TEXT NOT NULL DEFAULT '',
+        address TEXT NOT NULL DEFAULT '',
+        unit TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        customer_text TEXT NOT NULL DEFAULT '',
+        media_ids TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT '待處理',
+        subsidy_case_no TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'staff',
+        assignee TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        received_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS repairs_thread ON repairs(thread_id, created_at)`);
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS repair_attachments (
+        id TEXT PRIMARY KEY,
+        repair_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        filename TEXT NOT NULL DEFAULT '',
+        content_type TEXT NOT NULL DEFAULT '',
+        byte_length INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'staff',
+        created_at INTEGER NOT NULL
+      )`);
+      this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS repair_attachments_repair ON repair_attachments(repair_id, created_at)`);
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        repair_id TEXT NOT NULL DEFAULT '',
+        thread_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      )`);
+      this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS notifications_created ON notifications(created_at)`);
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS notification_reads (
+        notification_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        read_at INTEGER NOT NULL,
+        PRIMARY KEY (notification_id, username)
+      )`);
       const threadCols = this.ctx.storage.sql.exec("PRAGMA table_info(threads)").toArray().map((c) => c.name);
       if (!threadCols.includes("followup_wake_at")) this.ctx.storage.sql.exec("ALTER TABLE threads ADD COLUMN followup_wake_at INTEGER");
       if (!threadCols.includes("human_deadline")) this.ctx.storage.sql.exec("ALTER TABLE threads ADD COLUMN human_deadline INTEGER");
@@ -295,11 +344,16 @@ export class Desk extends DurableObject {
       "SELECT * FROM complaints WHERE thread_id = ? ORDER BY created_at DESC",
       id
     )).map(publicComplaint);
+    const repairs = rows(this.ctx.storage.sql.exec(
+      "SELECT * FROM repairs WHERE thread_id = ? ORDER BY created_at DESC",
+      id
+    )).map((row) => this.publicRepair(row));
     const open = complaints.find((c) => c.status !== "已結案");
     return {
       thread: { ...publicThread(thread), complaintLevel: open ? open.level : "" },
       messages,
-      complaints
+      complaints,
+      repairs
     };
   }
 
@@ -916,11 +970,91 @@ export class Desk extends DurableObject {
       this.addMessage(id, "user", name, text, at);
     }
     this.seedMultilineAndImage(now);
+    this.seedRepairsAndNotifications(now);
     for (const [id, , status] of samples) {
       if (status === "human") this.armHumanIdle(id, now, false);
     }
     await this.scheduleAlarm();
     return { ok: true };
+  }
+
+  seedRepairsAndNotifications(now) {
+    const samples = [
+      ["demo-repair-landlord", "測試修繕房東", "human", "北區", "房東", "廚房水龍頭一直漏水，照片如附。地址是台北市大安區和平東路二段 100 號 3 樓。", now - 12 * 60 * 1000],
+      ["demo-repair-tenant", "測試修繕房客", "ai", "中區", "房客", "浴室天花板有水痕，想請人來看。", now - 6 * 60 * 1000],
+      ["demo-repair-filed", "測試已建檔修繕", "human", "南區", "房東", "冷氣不冷，已經請廠商看過。", now - 40 * 60 * 1000]
+    ];
+    for (const [id, name, status, region, audience, text, at] of samples) {
+      const exists = rows(this.ctx.storage.sql.exec("SELECT id FROM threads WHERE id = ?", id))[0];
+      if (exists) continue;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO threads (
+          id, display_name, scope, status, accepted, assignee, region, audience, last_text, last_role, last_at,
+          unread, queued_at, ai_enabled, updated_at
+        ) VALUES (?, ?, '公司件', ?, 0, '', ?, ?, ?, 'user', ?, 1, ?, ?, ?)`,
+        id, name, status, region, audience, text, at, status === "human" ? at : null, status === "ai" ? 1 : 0, now
+      );
+      this.addMessage(id, "user", name, text, at);
+      const mediaId = this.saveMedia(id, "image/png", demoPngBytes());
+      this.addMessage(id, "user", name, "[圖片]", at + 1, { kind: "image", mediaId });
+      this.touch(id, "[圖片]", "user", at + 1);
+    }
+    if (!rows(this.ctx.storage.sql.exec("SELECT id FROM repairs LIMIT 1"))[0]) {
+      const landlordMedia = rows(this.ctx.storage.sql.exec(
+        "SELECT media_id FROM messages WHERE thread_id = ? AND kind = 'image' AND media_id <> '' LIMIT 1",
+        "demo-repair-landlord"
+      ))[0];
+      const tenantMedia = rows(this.ctx.storage.sql.exec(
+        "SELECT media_id FROM messages WHERE thread_id = ? AND kind = 'image' AND media_id <> '' LIMIT 1",
+        "demo-repair-tenant"
+      ))[0];
+      const filedMedia = rows(this.ctx.storage.sql.exec(
+        "SELECT media_id FROM messages WHERE thread_id = ? AND kind = 'image' AND media_id <> '' LIMIT 1",
+        "demo-repair-filed"
+      ))[0];
+      this.createRepair(this.thread("demo-repair-landlord"), {
+        description: "廚房水龍頭漏水",
+        customerText: "廚房水龍頭一直漏水，照片如附。地址是台北市大安區和平東路二段 100 號 3 樓。",
+        address: "台北市大安區和平東路二段 100 號",
+        unit: "3 樓",
+        caseKind: "代管",
+        mediaIds: landlordMedia ? [landlordMedia.media_id] : [],
+        receivedAt: now - 12 * 60 * 1000
+      }, "grok");
+      this.createRepair(this.thread("demo-repair-tenant"), {
+        description: "浴室天花板滲水",
+        customerText: "浴室天花板有水痕，想請人來看。",
+        address: "台中市西屯區台灣大道三段 88 號",
+        unit: "12 樓之 2",
+        caseKind: "業務",
+        mediaIds: tenantMedia ? [tenantMedia.media_id] : [],
+        receivedAt: now - 6 * 60 * 1000
+      }, "staff", "王小明");
+      const filed = this.createRepair(this.thread("demo-repair-filed"), {
+        description: "冷氣不冷",
+        customerText: "冷氣不冷，已經請廠商看過。",
+        address: "高雄市左營區博愛二路 50 號",
+        unit: "8 樓",
+        caseKind: "代管",
+        mediaIds: filedMedia ? [filedMedia.media_id] : [],
+        receivedAt: now - 40 * 60 * 1000
+      }, "staff", "王小明");
+      this.updateRepair(filed.repair.id, { status: "已建檔", subsidyCaseNo: "SF-RP-2026-0142", note: "已送修繕補助建檔" }, "王小明");
+      this.createNotification({
+        kind: "missing_document",
+        title: "修繕缺件",
+        body: "測試已建檔修繕 的發票尚未上傳，請向客人補件。",
+        repairId: filed.repair.id,
+        threadId: "demo-repair-filed"
+      });
+      this.createNotification({
+        kind: "failure",
+        title: "修繕建檔失敗",
+        body: "公司系統暫時無法寫入修繕案件，請稍後再試或改由人工建檔。",
+        repairId: "",
+        threadId: "demo-repair-tenant"
+      });
+    }
   }
 
   seedMultilineAndImage(now) {
@@ -1072,6 +1206,12 @@ export class Desk extends DurableObject {
     return { id: row.id, threadId: row.thread_id, contentType: row.content_type, bytes: asBytes(row.bytes) };
   }
 
+  getMediaFile(id, filename = "") {
+    const media = this.getMedia(id);
+    if (!media) return null;
+    return { ...media, filename: mediaDownloadName(media, filename), byteLength: media.bytes.byteLength };
+  }
+
   async recoverMissingImages(threadId) {
     const missing = rows(this.ctx.storage.sql.exec(
       "SELECT id, line_message_id FROM messages WHERE thread_id = ? AND kind = 'image' AND media_id = '' AND line_message_id <> ''",
@@ -1177,6 +1317,397 @@ export class Desk extends DurableObject {
     return true;
   }
 
+  createRepairFromCaller(threadId, payload, source = "grok", actor = "") {
+    const thread = this.thread(String(threadId || ""));
+    const data = parseRepairPayload(payload);
+    if (!data) throw Object.assign(new Error("repair 格式不正確"), { status: 400 });
+    return this.createRepair(thread, data, source, actor);
+  }
+
+  createRepair(thread, data, source, actor = "") {
+    const now = Date.now();
+    const mediaIds = this.resolveRepairMediaIds(thread.id, data.mediaIds);
+    const nearbyText = this.nearbyCustomerText(thread.id, mediaIds);
+    const description = cleanText(data.description || data.summary || nearbyText).slice(0, 500);
+    if (!description) throw Object.assign(new Error("請填寫修繕問題描述"), { status: 400 });
+    const customerText = cleanText(data.customerText || "").slice(0, 2000) || nearbyText;
+    const address = cleanText(data.address || "").slice(0, 200);
+    const unit = cleanLabel(data.unit || data.unitNo || "");
+    const caseKind = normalizeCaseKind(data.caseKind || data.kind) || inferCaseKind(thread.scope);
+    const receivedAt = Number(data.receivedAt) || this.latestMediaTime(thread.id, mediaIds) || now;
+    const id = crypto.randomUUID();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO repairs (
+        id, thread_id, display_name, scope, case_kind, address, unit, description, customer_text, media_ids,
+        status, subsidy_case_no, source, assignee, note, received_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '待處理', '', ?, ?, '', ?, ?, ?)`,
+      id,
+      thread.id,
+      thread.display_name,
+      thread.scope,
+      caseKind,
+      address,
+      unit,
+      description,
+      customerText,
+      JSON.stringify(mediaIds),
+      source,
+      cleanLabel(actor),
+      receivedAt,
+      now,
+      now
+    );
+    for (const mediaId of mediaIds) {
+      this.linkRepairAttachment(id, mediaId, "修繕前", source, "", now);
+    }
+    const who = source === "staff" ? (actor || "客服") : "AI";
+    this.addMessage(thread.id, "system", "", who + " 已記入修繕紀錄：" + description, now);
+    this.createNotification({
+      kind: "repair_new",
+      title: "新修繕紀錄",
+      body: (thread.display_name || "LINE 好友") + "：" + description,
+      repairId: id,
+      threadId: thread.id
+    });
+    const row = rows(this.ctx.storage.sql.exec("SELECT * FROM repairs WHERE id = ?", id))[0];
+    return { ok: true, repair: this.publicRepair(row) };
+  }
+
+  listRepairs(filters = {}) {
+    const where = [];
+    const args = [];
+    if (REPAIR_STATUSES.includes(filters.status)) { where.push("status = ?"); args.push(filters.status); }
+    if (CASE_KINDS.includes(filters.caseKind)) { where.push("case_kind = ?"); args.push(filters.caseKind); }
+    if (SCOPES.includes(filters.scope)) { where.push("scope = ?"); args.push(filters.scope); }
+    if (filters.threadId) { where.push("thread_id = ?"); args.push(String(filters.threadId)); }
+    const sql = "SELECT * FROM repairs " + (where.length ? "WHERE " + where.join(" AND ") : "") +
+      " ORDER BY CASE status WHEN '待處理' THEN 0 ELSE 1 END, received_at DESC, updated_at DESC LIMIT 500";
+    const repairs = rows(this.ctx.storage.sql.exec(sql, ...args)).map((row) => this.publicRepair(row));
+    const counts = { 待處理: 0, 已建檔: 0, open: 0 };
+    const scoped = SCOPES.includes(filters.scope);
+    for (const row of rows(this.ctx.storage.sql.exec(
+      "SELECT status, COUNT(*) AS n FROM repairs" + (scoped ? " WHERE scope = ?" : "") + " GROUP BY status",
+      ...(scoped ? [filters.scope] : [])
+    ))) {
+      counts[row.status] = Number(row.n) || 0;
+      if (row.status !== "已建檔") counts.open += Number(row.n) || 0;
+    }
+    return { repairs, counts };
+  }
+
+  getRepair(id) {
+    const row = rows(this.ctx.storage.sql.exec("SELECT * FROM repairs WHERE id = ?", String(id)))[0];
+    if (!row) throw Object.assign(new Error("找不到這筆修繕紀錄"), { status: 404 });
+    return { repair: this.publicRepair(row) };
+  }
+
+  updateRepair(id, patch = {}, actor = "") {
+    const row = rows(this.ctx.storage.sql.exec("SELECT * FROM repairs WHERE id = ?", String(id)))[0];
+    if (!row) throw Object.assign(new Error("找不到這筆修繕紀錄"), { status: 404 });
+    const now = Date.now();
+    const sets = [];
+    const args = [];
+    const changes = [];
+    if (patch.status !== undefined) {
+      if (!REPAIR_STATUSES.includes(patch.status)) throw Object.assign(new Error("狀態只能是 待處理 或 已建檔"), { status: 400 });
+      sets.push("status = ?");
+      args.push(patch.status);
+      if (patch.status !== row.status) changes.push("狀態 " + row.status + " → " + patch.status);
+    }
+    if (patch.subsidyCaseNo !== undefined || patch.subsidy_case_no !== undefined) {
+      const value = cleanLabel(patch.subsidyCaseNo ?? patch.subsidy_case_no);
+      sets.push("subsidy_case_no = ?");
+      args.push(value);
+      if (value !== (row.subsidy_case_no || "")) changes.push("補助案號 " + (value || "（清空）"));
+    }
+    if (patch.address !== undefined) { sets.push("address = ?"); args.push(cleanText(patch.address).slice(0, 200)); }
+    if (patch.unit !== undefined) { sets.push("unit = ?"); args.push(cleanLabel(patch.unit)); }
+    if (patch.caseKind !== undefined || patch.case_kind !== undefined) {
+      const kind = normalizeCaseKind(patch.caseKind ?? patch.case_kind);
+      if ((patch.caseKind || patch.case_kind) && !kind) throw Object.assign(new Error("案件類型只能是 代管 或 業務"), { status: 400 });
+      sets.push("case_kind = ?");
+      args.push(kind);
+    }
+    if (patch.description !== undefined) {
+      const description = cleanText(patch.description).slice(0, 500);
+      if (!description) throw Object.assign(new Error("請填寫修繕問題描述"), { status: 400 });
+      sets.push("description = ?");
+      args.push(description);
+    }
+    if (patch.customerText !== undefined) { sets.push("customer_text = ?"); args.push(cleanText(patch.customerText).slice(0, 2000)); }
+    if (patch.assignee !== undefined) { sets.push("assignee = ?"); args.push(cleanLabel(patch.assignee)); }
+    if (patch.note !== undefined) { sets.push("note = ?"); args.push(cleanText(patch.note).slice(0, 2000)); }
+    if (patch.mediaIds !== undefined) {
+      const mediaIds = this.resolveRepairMediaIds(row.thread_id, patch.mediaIds, true);
+      sets.push("media_ids = ?");
+      args.push(JSON.stringify(mediaIds));
+      this.ctx.storage.sql.exec("DELETE FROM repair_attachments WHERE repair_id = ? AND kind = '修繕前' AND source <> 'staff-upload'", row.id);
+      for (const mediaId of mediaIds) this.linkRepairAttachment(row.id, mediaId, "修繕前", "staff", "", now);
+    }
+    if (!sets.length) throw Object.assign(new Error("沒有可更新的欄位"), { status: 400 });
+    sets.push("updated_at = ?");
+    args.push(now, row.id);
+    this.ctx.storage.sql.exec("UPDATE repairs SET " + sets.join(", ") + " WHERE id = ?", ...args);
+    if (changes.length) this.addMessage(row.thread_id, "system", "", (actor || "客服") + " 更新修繕紀錄：" + changes.join("；"), now);
+    const updated = rows(this.ctx.storage.sql.exec("SELECT * FROM repairs WHERE id = ?", row.id))[0];
+    if (patch.status === "已建檔" && row.status !== "已建檔") {
+      this.createNotification({
+        kind: "repair_filed",
+        title: "修繕已建檔",
+        body: (updated.display_name || "LINE 好友") + " 的修繕已建檔" + (updated.subsidy_case_no ? "，案號 " + updated.subsidy_case_no : ""),
+        repairId: updated.id,
+        threadId: updated.thread_id
+      });
+    }
+    return { ok: true, repair: this.publicRepair(updated) };
+  }
+
+  addRepairAttachment(repairId, payload = {}, source = "staff") {
+    const repair = rows(this.ctx.storage.sql.exec("SELECT * FROM repairs WHERE id = ?", String(repairId)))[0];
+    if (!repair) throw Object.assign(new Error("找不到這筆修繕紀錄"), { status: 404 });
+    const kind = normalizeAttachmentKind(payload.kind);
+    if (!kind) throw Object.assign(new Error("附件類型只能是 修繕前、修繕中、修繕後、發票 或 其他"), { status: 400 });
+    const now = Date.now();
+    let mediaId = String(payload.mediaId || "").trim();
+    if (mediaId) {
+      const media = this.getMedia(mediaId);
+      if (!media) throw Object.assign(new Error("找不到這個檔案"), { status: 404 });
+      if (media.threadId !== repair.thread_id) throw Object.assign(new Error("這個檔案不屬於這則對話"), { status: 400 });
+    } else {
+      const bytes = decodeAttachmentBytes(payload.data ?? payload.bytes);
+      if (!bytes.byteLength) throw Object.assign(new Error("請提供附件內容"), { status: 400 });
+      if (bytes.byteLength > MAX_ATTACHMENT_BYTES) throw Object.assign(new Error("附件超過大小限制"), { status: 400 });
+      const contentType = normalizeAttachmentType(payload.contentType, bytes);
+      if (!contentType) throw Object.assign(new Error("附件格式不支援"), { status: 400 });
+      mediaId = this.saveMedia(repair.thread_id, contentType, bytes);
+    }
+    const filename = cleanFilename(payload.filename) || defaultMediaFilename(mediaId, this.mediaMeta(mediaId)?.content_type);
+    const stored = this.linkRepairAttachment(repair.id, mediaId, kind, source === "staff" ? "staff-upload" : source, filename, now);
+    this.ctx.storage.sql.exec("UPDATE repairs SET updated_at = ? WHERE id = ?", now, repair.id);
+    return { ok: true, attachment: stored, repair: this.publicRepair(rows(this.ctx.storage.sql.exec("SELECT * FROM repairs WHERE id = ?", repair.id))[0]) };
+  }
+
+  createNotificationFromCaller(payload, fallbackThreadId = "") {
+    const data = parseNotificationPayload(payload, fallbackThreadId);
+    if (!data) throw Object.assign(new Error("notification 格式不正確"), { status: 400 });
+    return { ok: true, notification: this.createNotification(data) };
+  }
+
+  createNotification({ kind, title, body, repairId, threadId }) {
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    const safeKind = NOTIFICATION_KINDS.includes(kind) ? kind : "info";
+    const safeTitle = cleanText(title).slice(0, 80) || notificationTitle(safeKind);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO notifications (id, kind, title, body, repair_id, thread_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      id,
+      safeKind,
+      safeTitle,
+      cleanText(body || "").slice(0, 500),
+      String(repairId || ""),
+      String(threadId || ""),
+      now
+    );
+    return this.publicNotification(
+      rows(this.ctx.storage.sql.exec("SELECT * FROM notifications WHERE id = ?", id))[0],
+      false
+    );
+  }
+
+  listNotifications(username, filters = {}) {
+    const user = String(username || "");
+    const unreadOnly = filters.unread === true || filters.unread === "1" || filters.unread === "true";
+    const items = rows(this.ctx.storage.sql.exec(
+      `SELECT n.*, CASE WHEN r.notification_id IS NULL THEN 0 ELSE 1 END AS is_read
+       FROM notifications n
+       LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.username = ?
+       ORDER BY n.created_at DESC LIMIT 300`,
+      user
+    )).map((row) => this.publicNotification(row, Boolean(row.is_read)));
+    const notifications = unreadOnly ? items.filter((item) => !item.read) : items;
+    return { notifications, unread: items.filter((item) => !item.read).length };
+  }
+
+  notificationUnread(username) {
+    const user = String(username || "");
+    const row = rows(this.ctx.storage.sql.exec(
+      `SELECT COUNT(*) AS n FROM notifications n
+       LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.username = ?
+       WHERE r.notification_id IS NULL`,
+      user
+    ))[0];
+    return Number(row?.n) || 0;
+  }
+
+  markNotificationRead(id, username) {
+    const row = rows(this.ctx.storage.sql.exec("SELECT id FROM notifications WHERE id = ?", String(id)))[0];
+    if (!row) throw Object.assign(new Error("找不到這則通知"), { status: 404 });
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO notification_reads (notification_id, username, read_at) VALUES (?, ?, ?)",
+      row.id,
+      String(username || ""),
+      Date.now()
+    );
+    return { ok: true, unread: this.notificationUnread(username) };
+  }
+
+  markAllNotificationsRead(username) {
+    const user = String(username || "");
+    const now = Date.now();
+    const unread = rows(this.ctx.storage.sql.exec(
+      `SELECT n.id FROM notifications n
+       LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.username = ?
+       WHERE r.notification_id IS NULL`,
+      user
+    ));
+    for (const row of unread) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO notification_reads (notification_id, username, read_at) VALUES (?, ?, ?)",
+        row.id,
+        user,
+        now
+      );
+    }
+    return { ok: true, unread: 0 };
+  }
+
+  publicRepair(row) {
+    const attachments = rows(this.ctx.storage.sql.exec(
+      "SELECT * FROM repair_attachments WHERE repair_id = ? ORDER BY created_at ASC, id ASC",
+      row.id
+    )).map(publicAttachment);
+    const mediaIds = parseIdList(row.media_ids);
+    const photos = attachments.filter((item) => item.kind === "修繕前");
+    return {
+      id: row.id,
+      threadId: row.thread_id,
+      displayName: row.display_name || "",
+      scope: row.scope,
+      caseKind: row.case_kind || "",
+      address: row.address || "",
+      unit: row.unit || "",
+      description: row.description || "",
+      customerText: row.customer_text || "",
+      mediaIds,
+      photos,
+      attachments,
+      status: row.status,
+      subsidyCaseNo: row.subsidy_case_no || "",
+      source: row.source,
+      assignee: row.assignee || "",
+      note: row.note || "",
+      receivedAt: row.received_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  publicNotification(row, read) {
+    return {
+      id: row.id,
+      kind: row.kind,
+      title: row.title,
+      body: row.body || "",
+      repairId: row.repair_id || "",
+      threadId: row.thread_id || "",
+      read: Boolean(read),
+      createdAt: row.created_at
+    };
+  }
+
+  resolveRepairMediaIds(threadId, value, requiredList = false) {
+    if (value === undefined || value === null) {
+      if (requiredList) throw Object.assign(new Error("mediaIds 格式不正確"), { status: 400 });
+      return rows(this.ctx.storage.sql.exec(
+        "SELECT id, content_type FROM media WHERE thread_id = ? ORDER BY created_at ASC",
+        threadId
+      )).filter((row) => String(row.content_type || "").startsWith("image/")).map((row) => row.id);
+    }
+    if (!Array.isArray(value)) throw Object.assign(new Error("mediaIds 必須是陣列"), { status: 400 });
+    const ids = [];
+    for (const item of value) {
+      const mediaId = String(item || "").trim();
+      if (!mediaId) continue;
+      const media = this.getMedia(mediaId);
+      if (!media) throw Object.assign(new Error("找不到指定的修繕照片"), { status: 400 });
+      if (media.threadId !== threadId) throw Object.assign(new Error("修繕照片不屬於這則對話"), { status: 400 });
+      if (!ids.includes(mediaId)) ids.push(mediaId);
+    }
+    return ids;
+  }
+
+  nearbyCustomerText(threadId, mediaIds) {
+    if (mediaIds.length) {
+      const placeholders = mediaIds.map(() => "?").join(",");
+      const photo = rows(this.ctx.storage.sql.exec(
+        `SELECT at FROM messages WHERE thread_id = ? AND media_id IN (${placeholders}) ORDER BY at ASC LIMIT 1`,
+        threadId,
+        ...mediaIds
+      ))[0];
+      if (photo) {
+        const nearby = rows(this.ctx.storage.sql.exec(
+          "SELECT text, kind FROM messages WHERE thread_id = ? AND role = 'user' AND at BETWEEN ? AND ? ORDER BY at ASC",
+          threadId,
+          Number(photo.at) - 10 * 60 * 1000,
+          Number(photo.at) + 10 * 60 * 1000
+        )).map((row) => row.kind === "image" ? "" : String(row.text || "").trim()).filter(Boolean);
+        if (nearby.length) return nearby.join("\n").slice(0, 2000);
+      }
+    }
+    return this.lastCustomerText(threadId);
+  }
+
+  latestMediaTime(threadId, mediaIds) {
+    if (!mediaIds.length) return 0;
+    const placeholders = mediaIds.map(() => "?").join(",");
+    const row = rows(this.ctx.storage.sql.exec(
+      `SELECT MAX(created_at) AS t FROM media WHERE thread_id = ? AND id IN (${placeholders})`,
+      threadId,
+      ...mediaIds
+    ))[0];
+    return Number(row?.t) || 0;
+  }
+
+  mediaMeta(id) {
+    return rows(this.ctx.storage.sql.exec(
+      "SELECT id, thread_id, content_type, created_at FROM media WHERE id = ?",
+      String(id || "")
+    ))[0] || null;
+  }
+
+  mediaByteLength(id) {
+    const media = this.getMedia(id);
+    return media ? media.bytes.byteLength : 0;
+  }
+
+  linkRepairAttachment(repairId, mediaId, kind, source, filename, now) {
+    const existing = rows(this.ctx.storage.sql.exec(
+      "SELECT id FROM repair_attachments WHERE repair_id = ? AND media_id = ? AND kind = ?",
+      repairId,
+      mediaId,
+      kind
+    ))[0];
+    if (existing) {
+      return publicAttachment(rows(this.ctx.storage.sql.exec("SELECT * FROM repair_attachments WHERE id = ?", existing.id))[0]);
+    }
+    const meta = this.mediaMeta(mediaId);
+    const id = crypto.randomUUID();
+    const name = filename || defaultMediaFilename(mediaId, meta?.content_type);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO repair_attachments (id, repair_id, kind, media_id, filename, content_type, byte_length, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      id,
+      repairId,
+      kind,
+      mediaId,
+      name,
+      meta?.content_type || "",
+      this.mediaByteLength(mediaId),
+      source,
+      now
+    );
+    return publicAttachment(rows(this.ctx.storage.sql.exec("SELECT * FROM repair_attachments WHERE id = ?", id))[0]);
+  }
+
   // Admin deletes a whole case: thread, messages and complaints. Queue position and AI timer
   // live on the thread row, so they go with it. A later message from the same LINE user
   // creates a fresh thread through the normal ingest path.
@@ -1185,6 +1716,13 @@ export class Desk extends DurableObject {
     const sql = this.ctx.storage.sql;
     const messages = rows(sql.exec("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?", id))[0];
     const complaints = rows(sql.exec("SELECT COUNT(*) AS n FROM complaints WHERE thread_id = ?", id))[0];
+    const repairIds = rows(sql.exec("SELECT id FROM repairs WHERE thread_id = ?", id)).map((row) => row.id);
+    for (const repairId of repairIds) {
+      sql.exec("DELETE FROM repair_attachments WHERE repair_id = ?", repairId);
+      sql.exec("DELETE FROM notifications WHERE repair_id = ?", repairId);
+    }
+    sql.exec("DELETE FROM notifications WHERE thread_id = ?", id);
+    sql.exec("DELETE FROM repairs WHERE thread_id = ?", id);
     sql.exec("DELETE FROM messages WHERE thread_id = ?", id);
     sql.exec("DELETE FROM media WHERE thread_id = ?", id);
     sql.exec("DELETE FROM complaints WHERE thread_id = ?", id);
@@ -1428,4 +1966,136 @@ function publicComplaint(row) {
     updatedAt: row.updated_at,
     closedAt: row.closed_at || null
   };
+}
+
+const REPAIR_STATUSES = ["待處理", "已建檔"];
+const CASE_KINDS = ["代管", "業務"];
+const ATTACHMENT_KINDS = ["修繕前", "修繕中", "修繕後", "發票", "其他"];
+const NOTIFICATION_KINDS = ["repair_new", "repair_filed", "duplicate", "missing_document", "failure", "info"];
+const MAX_ATTACHMENT_BYTES = 8_000_000;
+const ATTACHMENT_TYPES = new Set([
+  "image/jpeg", "image/png", "image/gif", "image/webp",
+  "application/pdf"
+]);
+
+function inferCaseKind(scope) {
+  return scope === "業務件" ? "業務" : "代管";
+}
+
+function normalizeCaseKind(value) {
+  const text = String(value || "").trim();
+  if (text === "代管" || text === "公司件") return "代管";
+  if (text === "業務" || text === "業務件") return "業務";
+  return "";
+}
+
+function normalizeAttachmentKind(value) {
+  const text = String(value || "").trim();
+  return ATTACHMENT_KINDS.includes(text) ? text : "";
+}
+
+function notificationTitle(kind) {
+  return {
+    repair_new: "新修繕紀錄",
+    repair_filed: "修繕已建檔",
+    duplicate: "修繕案件重複",
+    missing_document: "修繕缺件",
+    failure: "修繕處理失敗",
+    info: "客服通知"
+  }[kind] || "客服通知";
+}
+
+function parseRepairPayload(value) {
+  if (value === true) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return {
+    description: value.description ?? value.summary ?? "",
+    customerText: value.customerText ?? value.customer_text ?? "",
+    address: value.address ?? "",
+    unit: value.unit ?? value.unitNo ?? "",
+    caseKind: value.caseKind ?? value.case_kind ?? value.kind ?? "",
+    mediaIds: value.mediaIds ?? value.media_ids,
+    receivedAt: value.receivedAt ?? value.received_at
+  };
+}
+
+function parseNotificationPayload(value, fallbackThreadId = "") {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const title = cleanText(value.title || "").slice(0, 80);
+  const kind = NOTIFICATION_KINDS.includes(value.kind) ? value.kind : (value.kind ? "" : "info");
+  if (!kind) return null;
+  if (!title && !value.body) return null;
+  return {
+    kind,
+    title: title || notificationTitle(kind),
+    body: value.body ?? value.text ?? "",
+    repairId: value.repairId ?? value.repair_id ?? "",
+    threadId: value.threadId ?? value.thread_id ?? fallbackThreadId
+  };
+}
+
+function parseIdList(text) {
+  try {
+    const data = JSON.parse(text || "[]");
+    return Array.isArray(data) ? data.map((item) => String(item || "")).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function publicAttachment(row) {
+  return {
+    id: row.id,
+    repairId: row.repair_id,
+    kind: row.kind,
+    mediaId: row.media_id,
+    filename: row.filename || defaultMediaFilename(row.media_id, row.content_type),
+    contentType: row.content_type || "",
+    byteLength: Number(row.byte_length) || 0,
+    source: row.source,
+    createdAt: row.created_at
+  };
+}
+
+function defaultMediaFilename(mediaId, contentType) {
+  const ext = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "application/pdf": "pdf"
+  }[contentType] || "bin";
+  return `repair-${String(mediaId || "file").slice(0, 8)}.${ext}`;
+}
+
+function cleanFilename(value) {
+  return String(value || "").replace(/[\u0000\r\n\\/]/g, "").trim().slice(0, 120);
+}
+
+function normalizeAttachmentType(contentType, bytes) {
+  const type = String(contentType || "").split(";")[0].trim().toLowerCase();
+  if (ATTACHMENT_TYPES.has(type)) return type;
+  if (bytes && bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return "application/pdf";
+  return sniffImageType(bytes || new Uint8Array());
+}
+
+function decodeAttachmentBytes(value) {
+  if (!value) return new Uint8Array();
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return Uint8Array.from(value);
+  const text = String(value).replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "");
+  try {
+    const binary = atob(text);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+    return out;
+  } catch {
+    return new Uint8Array();
+  }
+}
+
+function mediaDownloadName(media, fallback = "") {
+  return cleanFilename(fallback) || defaultMediaFilename(media?.id, media?.contentType);
 }

@@ -80,6 +80,21 @@ button:active { transform: scale(.96); }
 }
 .nav button[aria-current="page"] .ico { color: #f2ba39; }
 .ico { width: 25px; flex: 0 0 25px; text-align: center; }
+.nav-unread {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: #c95343;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+}
+.nav button[aria-current="page"] .nav-unread { background: #f0c34c; color: #42350e; }
 
 .main {
   margin-left: 250px;
@@ -597,3 +612,25 @@ button.simple-summary-card { width: 100%; color: inherit; }
 /* 管理員刪除案件 */
 .btn-delete-thread { color: #934b39; background: #f2d8ce; }
 .btn-delete-thread:hover { color: #fff; background: #d9433b; }
+
+/* 修繕介面與通知中心 */
+.repair-table { min-width: 1180px; }
+.repair-table td { vertical-align: top; }
+.repair-table td.wrap { white-space: normal; min-width: 220px; max-width: 360px; }
+.repair-table td small { display: block; margin-top: 4px; font-size: 11px; }
+.repair-photos { display: flex; gap: 8px; flex-wrap: wrap; }
+.repair-photo { display: grid; gap: 4px; justify-items: start; }
+.repair-photo img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; background: #efeae0; cursor: zoom-in; }
+.repair-photo a, .repair-download { font-size: 12px; font-weight: 800; color: #5e5b52; }
+.repair-modal-card { width: min(760px, 100%); }
+.repair-attach-list { display: grid; gap: 8px; margin: 10px 0; }
+.repair-attach-item { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.repair-form { display: grid; gap: 10px; }
+.repair-form .detail-actions { margin-top: 4px; }
+.notify-list { display: grid; }
+.notify-item { display: grid; gap: 6px; padding: 16px 18px; border-bottom: 1px solid var(--line); }
+.notify-item.is-unread { background: rgba(234, 174, 45, .08); }
+.notify-item-top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.notify-item h3 { margin: 0; font-size: 16px; }
+.notify-item p { margin: 0; color: var(--muted); line-height: 1.55; }
+.notify-actions { display: flex; gap: 8px; flex-wrap: wrap; }

@@ -14,6 +14,11 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/grok/reply") {
         return await grokCallback(request, env);
       }
+      const callback = callbackAuth(request, env);
+      if (callback.ok) {
+        const internal = await internalRepairApi(request, env, url);
+        if (internal) return internal;
+      }
       if (request.method === "POST" && url.pathname === "/api/login") {
         return await login(request, env);
       }
@@ -50,6 +55,46 @@ export default {
         return json({ error: "找不到這個功能" }, 404, request);
       }
 
+      if (request.method === "GET" && url.pathname === "/api/repairs") {
+        return json(await desk(env).listRepairs({
+          status: url.searchParams.get("status") || "",
+          caseKind: url.searchParams.get("caseKind") || "",
+          scope: url.searchParams.get("scope") || "",
+          threadId: url.searchParams.get("threadId") || ""
+        }), 200, request);
+      }
+      if (request.method === "POST" && url.pathname === "/api/repairs") {
+        const body = await readJson(request);
+        if (!body.threadId) return json({ error: "缺少 threadId" }, 400, request);
+        return json(await desk(env).createRepairFromCaller(body.threadId, body, "staff", actorName(me, body.by)), 200, request);
+      }
+      const repairMatch = url.pathname.match(/^\/api\/repairs\/([^/]+)(?:\/(attachments))?$/);
+      if (repairMatch) {
+        const id = decodeURIComponent(repairMatch[1]);
+        if (request.method === "GET" && !repairMatch[2]) return json(await desk(env).getRepair(id), 200, request);
+        if (request.method === "POST" && !repairMatch[2]) {
+          const body = await readJson(request);
+          return json(await desk(env).updateRepair(id, body, actorName(me, body.by)), 200, request);
+        }
+        if (request.method === "POST" && repairMatch[2] === "attachments") {
+          const body = await readJson(request);
+          return json(await desk(env).addRepairAttachment(id, body, "staff"), 200, request);
+        }
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/notifications") {
+        return json(await desk(env).listNotifications(me.username, {
+          unread: url.searchParams.get("unread") || ""
+        }), 200, request);
+      }
+      if (request.method === "POST" && url.pathname === "/api/notifications/read-all") {
+        return json(await desk(env).markAllNotificationsRead(me.username), 200, request);
+      }
+      const notificationMatch = url.pathname.match(/^\/api\/notifications\/([^/]+)\/read$/);
+      if (notificationMatch && request.method === "POST") {
+        return json(await desk(env).markNotificationRead(decodeURIComponent(notificationMatch[1]), me.username), 200, request);
+      }
+
       if (request.method === "GET" && url.pathname === "/api/complaints") {
         return json(await desk(env).listComplaints({
           level: (url.searchParams.get("level") || "").toUpperCase(),
@@ -71,15 +116,18 @@ export default {
 
       const mediaMatch = url.pathname.match(/^\/api\/media\/([^/]+)$/);
       if (request.method === "GET" && mediaMatch) {
-        const media = await desk(env).getMedia(decodeURIComponent(mediaMatch[1]));
+        const media = await desk(env).getMediaFile(decodeURIComponent(mediaMatch[1]), url.searchParams.get("filename") || "");
         if (!media) return json({ error: "找不到這張圖片" }, 404, request);
+        const download = url.searchParams.get("download") === "1";
+        const filename = media.filename || "download";
         return new Response(media.bytes, {
           status: 200,
           headers: {
             "Content-Type": media.contentType || "application/octet-stream",
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": "inline",
+            "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${filename.replace(/"/g, "")}"`,
+            "Content-Length": String(media.byteLength || media.bytes.byteLength || 0),
             ...cors(request)
           }
         });
@@ -89,6 +137,7 @@ export default {
         const data = await desk(env).bootstrap(url.searchParams.get("scope") || "公司件");
         data.webhookUrl = `${url.origin}/line/webhook`;
         data.user = me;
+        data.notificationUnread = await desk(env).notificationUnread(me.username);
         return json(data, 200, request);
       }
       if (request.method === "GET" && url.pathname === "/api/health") {
@@ -112,6 +161,7 @@ export default {
         if (request.method === "POST" && action === "meta") return json(await desk(env).updateMeta(id, body), 200, request);
         if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "complaint") return json(await desk(env).setThreadComplaint(id, body, actorName(me, body.assignee)), 200, request);
+        if (request.method === "POST" && action === "repair") return json(await desk(env).createRepairFromCaller(id, body, "staff", actorName(me, body.by || body.assignee)), 200, request);
         if (request.method === "POST" && action === "delete") {
           if (me.role !== "admin") return json({ error: "只有管理員可以刪除案件" }, 403, request);
           return json(await desk(env).deleteThread(id), 200, request);
@@ -204,7 +254,65 @@ async function grokCallback(request, env) {
     complaint: body.complaint,
     followup: body.followup
   });
+  if (body.repair !== undefined) {
+    try {
+      const created = await desk(env).createRepairFromCaller(String(body.threadId), body.repair, "grok");
+      result.repair = { stored: true, id: created.repair.id, status: created.repair.status };
+    } catch (error) {
+      result.repair = { stored: false, reason: error instanceof Error ? error.message : "修繕紀錄寫入失敗" };
+    }
+  }
+  if (body.notification !== undefined) {
+    try {
+      const created = await desk(env).createNotificationFromCaller(body.notification, String(body.threadId));
+      result.notification = { stored: true, id: created.notification.id };
+    } catch (error) {
+      result.notification = { stored: false, reason: error instanceof Error ? error.message : "通知寫入失敗" };
+    }
+  }
   return json(result, 200, request);
+}
+
+function callbackAuth(request, env) {
+  const token = bearer(request);
+  const configured = Boolean(env.GROK_CALLBACK_SECRET);
+  if (!token) return { configured, attempted: false, ok: false };
+  if (!configured) return { configured, attempted: true, ok: false };
+  return { configured, attempted: true, ok: safeEqual(token, env.GROK_CALLBACK_SECRET) };
+}
+
+async function internalRepairApi(request, env, url) {
+  if (request.method === "GET" && url.pathname === "/api/repairs") {
+    return json(await desk(env).listRepairs({
+      status: url.searchParams.get("status") || "",
+      caseKind: url.searchParams.get("caseKind") || "",
+      scope: url.searchParams.get("scope") || "",
+      threadId: url.searchParams.get("threadId") || ""
+    }), 200, request);
+  }
+  if (request.method === "POST" && url.pathname === "/api/repairs") {
+    const body = await readJson(request);
+    if (!body.threadId) return json({ error: "缺少 threadId" }, 400, request);
+    return json(await desk(env).createRepairFromCaller(body.threadId, body.repair ?? body, "grok"), 200, request);
+  }
+  const repairMatch = url.pathname.match(/^\/api\/repairs\/([^/]+)(?:\/(attachments))?$/);
+  if (repairMatch) {
+    const id = decodeURIComponent(repairMatch[1]);
+    if (request.method === "GET" && !repairMatch[2]) return json(await desk(env).getRepair(id), 200, request);
+    if (request.method === "POST" && !repairMatch[2]) {
+      const body = await readJson(request);
+      return json(await desk(env).updateRepair(id, body, "AI"), 200, request);
+    }
+    if (request.method === "POST" && repairMatch[2] === "attachments") {
+      const body = await readJson(request);
+      return json(await desk(env).addRepairAttachment(id, body, "grok"), 200, request);
+    }
+  }
+  if (request.method === "POST" && url.pathname === "/api/notifications") {
+    const body = await readJson(request);
+    return json(await desk(env).createNotificationFromCaller(body.notification ?? body, body.threadId || ""), 200, request);
+  }
+  return null;
 }
 
 async function login(request, env) {

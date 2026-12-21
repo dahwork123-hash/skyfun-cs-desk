@@ -32,7 +32,13 @@ const state = {
   kbView: "entries",
   kbPageNo: 1,
   kbMapQuery: "",
-  kbMapCategory: ""
+  kbMapCategory: "",
+  notificationUnread: 0,
+  repairs: [],
+  repairCounts: {},
+  repairStatus: "",
+  repairKind: "",
+  notifications: []
 };
 
 const $ = (id) => document.getElementById(id);
@@ -375,6 +381,13 @@ function renderDetail(thread) {
       </label>
     </div>
     <div class="card">
+      <div class="section-title"><h3>修繕紀錄</h3></div>
+      ${repairDetailHtml()}
+      <div class="detail-actions">
+        <button class="btn primary" id="createRepair" type="button">建立修繕紀錄</button>
+      </div>
+    </div>
+    <div class="card">
       <div class="section-title"><h3>標籤與推播控制</h3></div>
       <div class="message-detail-block">回覆只會從這個平台送到官方帳號。接手後 Grok Bot 會停止自動回覆。</div>
       <div class="detail-actions">
@@ -499,8 +512,10 @@ async function refresh() {
     state.unread = data.unread || {};
     state.flags = data.flags || {};
     state.webhookUrl = data.webhookUrl || "";
+    state.notificationUnread = Number(data.notificationUnread) || 0;
     if (data.user) applyUser(data.user);
     renderCounts();
+    renderNotificationBadge();
     renderList();
     if (!$("dashboardPage").hidden) renderDashboard();
     const selected = state.threads.find((thread) => thread.id === state.selectedId);
@@ -807,19 +822,25 @@ $("nav").addEventListener("click", (event) => {
   const knowledge = page === "knowledge";
   const accounts = page === "accounts" && state.user?.role === "admin";
   const complaints = page === "complaints";
+  const repairs = page === "repairs";
+  const notifications = page === "notifications";
   $("messagesPage").hidden = !messages;
   $("dashboardPage").hidden = !dashboard;
   $("collectionPage").hidden = !collection;
   $("knowledgePage").hidden = !knowledge;
   $("accountsPage").hidden = !accounts;
   $("complaintsPage").hidden = !complaints;
-  $("otherPage").hidden = messages || accounts || complaints || dashboard || collection || knowledge;
+  $("repairsPage").hidden = !repairs;
+  $("notificationsPage").hidden = !notifications;
+  $("otherPage").hidden = messages || accounts || complaints || repairs || notifications || dashboard || collection || knowledge;
   if (dashboard) renderDashboard();
   if (collection) loadArrears().then(renderCollection).catch((error) => { $("collectionBody").innerHTML = `<tr><td colspan="12">${esc(error.message)}</td></tr>`; });
   if (knowledge) openKnowledgePage();
   if (accounts) loadUsers();
   if (complaints) loadComplaints();
-  if (!messages && !accounts && !complaints && !dashboard && !collection && !knowledge) {
+  if (repairs) loadRepairs();
+  if (notifications) loadNotifications();
+  if (!messages && !accounts && !complaints && !repairs && !notifications && !dashboard && !collection && !knowledge) {
     $("otherTitle").textContent = navLabel(item);
     $("otherSub").textContent = item.dataset.desc || "正式收發都在訊息中心。";
   }
@@ -834,6 +855,7 @@ $("scopeSwitch").addEventListener("click", async (event) => {
   setScopeLabel(state.scope);
   $("subtitle").textContent = subtitleCopy();
   if (complaintsVisible()) loadComplaints();
+  if (repairsVisible()) loadRepairs();
   state.selectedId = "";
   state.detail = null;
   listSignature = "";
@@ -948,6 +970,10 @@ $("detail").addEventListener("change", async (event) => {
 $("detail").addEventListener("click", async (event) => {
   if (!state.selectedId) return;
   const path = { takeover: "takeover", release: "release", normal: "normal" }[event.target.id];
+  if (event.target.id === "createRepair") {
+    openCreateRepairModal();
+    return;
+  }
   if (!path) return;
   try {
     await act(`/api/threads/${encodeURIComponent(state.selectedId)}/${path}`, { assignee: agentName() });
@@ -1056,6 +1082,8 @@ $("agentName").value = localStorage.getItem("csAgent") || "客服";
 
 setInterval(() => { if (state.token) refresh().catch(() => {}); }, 3000);
   setInterval(() => { if (state.token && complaintsVisible()) loadComplaints(); }, 15000);
+  setInterval(() => { if (state.token && repairsVisible()) loadRepairs(); }, 8000);
+  setInterval(() => { if (state.token) pollNotifications().catch(() => {}); }, 4000);
 
 if (state.token) {
   showApp();
@@ -1276,7 +1304,7 @@ function complaintDetailHtml(thread) {
 $("deleteThread").addEventListener("click", async () => {
   const thread = state.detail?.thread;
   if (!thread || state.user?.role !== "admin") return;
-  if (!confirm("確定要刪除這筆案件嗎？\n「" + thread.displayName + "」的對話紀錄和客訴紀錄都會一起刪除，無法復原。")) return;
+  if (!confirm("確定要刪除這筆案件嗎？\n「" + thread.displayName + "」的對話紀錄、客訴紀錄和修繕紀錄都會一起刪除，無法復原。")) return;
   const button = $("deleteThread");
   button.disabled = true;
   try {
@@ -1291,10 +1319,417 @@ $("deleteThread").addEventListener("click", async () => {
     renderChat();
     await refresh();
     if (complaintsVisible()) loadComplaints();
+    if (repairsVisible()) loadRepairs();
     toast("案件已刪除");
   } catch (error) {
     toast(error.message);
   } finally {
     button.disabled = false;
   }
+});
+
+// ---------- 修繕介面與通知中心 ----------
+const REPAIR_STATUSES = ["待處理", "已建檔"];
+const REPAIR_KINDS = ["代管", "業務"];
+const ATTACHMENT_KINDS = ["修繕前", "修繕中", "修繕後", "發票", "其他"];
+
+function repairsVisible() {
+  return !$("repairsPage").hidden;
+}
+
+function notificationsVisible() {
+  return !$("notificationsPage").hidden;
+}
+
+function renderNotificationBadge() {
+  const count = Number(state.notificationUnread) || 0;
+  const badge = $("navNotifyUnread");
+  if (badge) {
+    badge.hidden = !count;
+    badge.textContent = count > 99 ? "99+" : String(count);
+  }
+  if ($("notificationUnreadBadge")) $("notificationUnreadBadge").textContent = "未讀 " + count + " 則";
+}
+
+function repairStatusClass(status) {
+  return status === "已建檔" ? "b-green" : "b-orange";
+}
+
+function repairDetailHtml() {
+  const list = state.detail?.repairs || [];
+  if (!list.length) return `<div class="message-detail-block">這則對話目前沒有修繕紀錄。若客人傳來修繕照片，可在這裡手動建立。</div>`;
+  return `<div class="message-detail-block">${list.map((item) =>
+    `<div><b>${esc(item.description || "修繕")}</b> · <span class="badge ${repairStatusClass(item.status)}">${esc(item.status)}</span>${item.subsidyCaseNo ? " · " + esc(item.subsidyCaseNo) : ""}</div>`
+  ).join("")}</div>`;
+}
+
+async function loadRepairs() {
+  const box = $("repairsTable");
+  const params = new URLSearchParams({ scope: state.scope });
+  if (state.repairStatus) params.set("status", state.repairStatus);
+  if (state.repairKind) params.set("caseKind", state.repairKind);
+  try {
+    const data = await api("/api/repairs?" + params.toString());
+    state.repairs = data.repairs || [];
+    state.repairCounts = data.counts || {};
+    renderRepairs();
+  } catch (error) {
+    box.innerHTML = '<div class="accounts-empty">' + esc(error.message) + "</div>";
+  }
+}
+
+function renderRepairs() {
+  const counts = state.repairCounts || {};
+  $("repairOpenBadge").textContent = "待處理 " + (counts["待處理"] || counts.open || 0) + " 件";
+  $("repairCounts").innerHTML = REPAIR_STATUSES.map((status) =>
+    '<button type="button" class="count-chip' + (state.repairStatus === status ? " active" : "") + '" data-repair-status="' + status + '"><b>' + esc(status) + "</b> " + (counts[status] || 0) + "</button>"
+  ).join("");
+  const list = state.repairs;
+  const box = $("repairsTable");
+  if (!list.length) {
+    box.innerHTML = '<div class="accounts-empty"><div class="empty-icon">□</div><strong>目前沒有符合條件的修繕紀錄</strong><div>AI 或客服確認是修繕案件後，會記錄在這裡。一般照片不會自動變成修繕件。</div></div>';
+    return;
+  }
+  box.innerHTML = '<table class="account-table repair-table"><thead><tr>' +
+    "<th>客戶</th><th>照片</th><th>客人訊息</th><th>收到時間</th><th>地址／戶別</th><th>問題描述</th><th>類型</th><th>狀態</th><th>補助案號</th><th>操作</th>" +
+    "</tr></thead><tbody>" + list.map((item) => {
+      const photos = (item.photos && item.photos.length ? item.photos : (item.mediaIds || []).map((mediaId) => ({ mediaId })));
+      return '<tr data-id="' + esc(item.id) + '">' +
+        "<td>" + esc(item.displayName || "LINE 好友") + '<small class="muted">' + esc(item.scope) + "</small></td>" +
+        '<td><div class="repair-photos">' + (photos.length ? photos.map((photo) =>
+          '<div class="repair-photo"><img data-media="' + esc(photo.mediaId) + '" alt="修繕原圖"><button class="btn ghost btn-sm repair-download" type="button" data-download-media="' + esc(photo.mediaId) + '" data-filename="' + esc(photo.filename || "") + '">下載原檔</button></div>'
+        ).join("") : "—") + "</div></td>" +
+        '<td class="wrap">' + esc(item.customerText || "—") + "</td>" +
+        "<td>" + esc(dateTime(item.receivedAt || item.createdAt)) + "</td>" +
+        '<td class="wrap">' + esc([item.address, item.unit].filter(Boolean).join(" ") || "—") + "</td>" +
+        '<td class="wrap"><div class="complaint-summary">' + esc(item.description || "—") + "</div>" +
+          (item.note ? '<div class="complaint-note">備註：' + esc(item.note) + "</div>" : "") + "</td>" +
+        "<td>" + esc(item.caseKind || "—") + "</td>" +
+        '<td><select class="status-select ' + repairStatusClass(item.status) + '" data-repair-status-id="' + esc(item.id) + '" aria-label="修繕狀態">' +
+          REPAIR_STATUSES.map((status) => "<option" + (status === item.status ? " selected" : "") + ">" + status + "</option>").join("") + "</select></td>" +
+        "<td>" + esc(item.subsidyCaseNo || "—") + "</td>" +
+        '<td><div class="row-actions">' +
+          '<button class="btn ghost btn-sm" type="button" data-open-thread="' + esc(item.threadId) + '" data-thread-scope="' + esc(item.scope) + '">開啟對話</button>' +
+          '<button class="btn ghost btn-sm" type="button" data-repair-open="' + esc(item.id) + '">處理</button>' +
+        "</div></td></tr>";
+    }).join("") + "</tbody></table>";
+  hydrateChatImages(box);
+}
+
+async function downloadMedia(mediaId, filename) {
+  const params = new URLSearchParams({ download: "1" });
+  if (filename) params.set("filename", filename);
+  const response = await fetch(apiUrl("/api/media/" + encodeURIComponent(mediaId) + "?" + params.toString()), {
+    headers: state.token ? { Authorization: "Bearer " + state.token } : {}
+  });
+  if (response.status === 401) {
+    state.token = "";
+    localStorage.removeItem("csToken");
+    showLogin("登入已逾期，請重新進入");
+    throw new Error("請重新登入");
+  }
+  if (!response.ok) throw new Error("原始檔下載失敗");
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename || "repair-original";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || "");
+      resolve(text.includes(",") ? text.slice(text.indexOf(",") + 1) : text);
+    };
+    reader.onerror = () => reject(new Error("讀取檔案失敗"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function openRepairModal(id) {
+  const item = state.repairs.find((row) => row.id === id);
+  if (!item) return;
+  $("repairModalTitle").textContent = "修繕紀錄｜" + (item.displayName || "LINE 好友");
+  const attachments = item.attachments || [];
+  $("repairModalBody").innerHTML = `
+    <form class="repair-form" id="repairEditForm" data-id="${esc(item.id)}">
+      <label class="field">問題描述<input class="input" name="description" value="${esc(item.description || "")}" required></label>
+      <label class="field">地址<input class="input" name="address" value="${esc(item.address || "")}"></label>
+      <label class="field">戶別<input class="input" name="unit" value="${esc(item.unit || "")}"></label>
+      <label class="field">案件類型
+        <select name="caseKind">${REPAIR_KINDS.map((kind) => `<option ${kind === item.caseKind ? "selected" : ""}>${kind}</option>`).join("")}</select>
+      </label>
+      <label class="field">狀態
+        <select name="status">${REPAIR_STATUSES.map((status) => `<option ${status === item.status ? "selected" : ""}>${status}</option>`).join("")}</select>
+      </label>
+      <label class="field">Skyfun 補助案號<input class="input" name="subsidyCaseNo" value="${esc(item.subsidyCaseNo || "")}" placeholder="已建檔後可填寫"></label>
+      <label class="field">備註<textarea class="input" name="note" rows="3">${esc(item.note || "")}</textarea></label>
+      <div class="repair-attach-list">
+        <b>附件（原檔保存，不會壓縮或轉檔）</b>
+        ${attachments.length ? attachments.map((file) => `<div class="repair-attach-item"><span>${esc(file.kind)} · ${esc(file.filename || file.mediaId)}</span><button class="btn ghost btn-sm" type="button" data-download-media="${esc(file.mediaId)}" data-filename="${esc(file.filename || "")}">下載原檔</button></div>`).join("") : "<div class='muted'>目前沒有附件</div>"}
+      </div>
+      <label class="field">新增附件類型
+        <select id="repairAttachKind">${ATTACHMENT_KINDS.map((kind) => `<option>${kind}</option>`).join("")}</select>
+      </label>
+      <label class="field">上傳發票或修繕中／後照片
+        <input class="input" id="repairAttachFile" type="file" accept="image/jpeg,image/png,image/gif,image/webp,application/pdf">
+      </label>
+      <div class="detail-actions">
+        <button class="btn ghost" type="button" data-open-thread="${esc(item.threadId)}" data-thread-scope="${esc(item.scope)}">開啟對話</button>
+        <button class="btn primary" type="submit">儲存</button>
+      </div>
+    </form>`;
+  openDialog("repairModal");
+}
+
+function openCreateRepairModal() {
+  const thread = state.detail?.thread;
+  if (!thread) return;
+  const photos = (state.detail.messages || []).filter((message) => message.mediaId);
+  $("repairModalTitle").textContent = "建立修繕紀錄｜" + thread.displayName;
+  $("repairModalBody").innerHTML = `
+    <form class="repair-form" id="repairCreateForm">
+      <label class="field">問題描述<input class="input" name="description" required placeholder="例如：廚房水龍頭漏水"></label>
+      <label class="field">客人訊息<textarea class="input" name="customerText" rows="3">${esc((state.detail.messages || []).filter((m) => m.role === "user" && m.kind !== "image").slice(-3).map((m) => m.text).join("\n"))}</textarea></label>
+      <label class="field">地址<input class="input" name="address" placeholder="客人選擇的地址"></label>
+      <label class="field">戶別<input class="input" name="unit" placeholder="例如：3 樓之 2"></label>
+      <label class="field">案件類型
+        <select name="caseKind">${REPAIR_KINDS.map((kind) => `<option ${kind === (thread.scope === "業務件" ? "業務" : "代管") ? "selected" : ""}>${kind}</option>`).join("")}</select>
+      </label>
+      <div class="repair-attach-list"><b>對話中的照片（將保存原始檔）</b>
+        ${photos.length ? photos.map((photo) => `<label class="repair-attach-item"><span><input type="checkbox" name="mediaIds" value="${esc(photo.mediaId)}" checked> ${esc(photo.text || "照片")}</span></label>`).join("") : "<div class='muted'>這則對話目前沒有已保存的照片</div>"}
+      </div>
+      <div class="detail-actions">
+        <button class="btn primary" type="submit">建立修繕紀錄</button>
+      </div>
+    </form>`;
+  openDialog("repairModal");
+}
+
+async function loadNotifications() {
+  const box = $("notificationsList");
+  try {
+    const data = await api("/api/notifications");
+    state.notifications = data.notifications || [];
+    state.notificationUnread = Number(data.unread) || 0;
+    renderNotificationBadge();
+    renderNotifications();
+  } catch (error) {
+    box.innerHTML = '<div class="accounts-empty">' + esc(error.message) + "</div>";
+  }
+}
+
+async function pollNotifications() {
+  if (!state.token) return;
+  if (notificationsVisible()) {
+    await loadNotifications();
+    return;
+  }
+  const data = await api("/api/notifications?unread=1");
+  state.notificationUnread = Number(data.unread) || 0;
+  renderNotificationBadge();
+}
+
+function notifyKindLabel(kind) {
+  return {
+    repair_new: "新修繕",
+    repair_filed: "已建檔",
+    duplicate: "重複案件",
+    missing_document: "缺件",
+    failure: "失敗",
+    info: "通知"
+  }[kind] || "通知";
+}
+
+function renderNotifications() {
+  const box = $("notificationsList");
+  const list = state.notifications || [];
+  if (!list.length) {
+    box.innerHTML = '<div class="accounts-empty"><div class="empty-icon">□</div><strong>目前沒有通知</strong><div>新的修繕紀錄、建檔結果或缺件問題會出現在這裡。</div></div>';
+    return;
+  }
+  box.innerHTML = '<div class="notify-list">' + list.map((item) => `
+    <article class="notify-item${item.read ? "" : " is-unread"}" data-id="${esc(item.id)}">
+      <div class="notify-item-top">
+        <div>
+          <span class="badge ${item.kind === "failure" || item.kind === "missing_document" ? "b-red" : item.kind === "repair_filed" ? "b-green" : "b-orange"}">${esc(notifyKindLabel(item.kind))}</span>
+          <h3>${esc(item.title)}</h3>
+        </div>
+        <span class="muted">${esc(dateTime(item.createdAt))}</span>
+      </div>
+      <p>${esc(item.body || "—")}</p>
+      <div class="notify-actions">
+        ${item.repairId ? `<button class="btn ghost btn-sm" type="button" data-open-repair="${esc(item.repairId)}">查看修繕紀錄</button>` : ""}
+        ${item.threadId ? `<button class="btn ghost btn-sm" type="button" data-open-thread="${esc(item.threadId)}">開啟對話</button>` : ""}
+        ${item.read ? '<span class="muted">已讀</span>' : `<button class="btn primary btn-sm" type="button" data-read-notify="${esc(item.id)}">標成已讀</button>`}
+      </div>
+    </article>`).join("") + "</div>";
+}
+
+async function openRepairRecord(id) {
+  $("nav").querySelector('[data-page="repairs"]').click();
+  await loadRepairs();
+  if (id) openRepairModal(id);
+}
+
+$("reloadRepairs").addEventListener("click", () => loadRepairs());
+$("repairStatus").addEventListener("change", (event) => { state.repairStatus = event.target.value; loadRepairs(); });
+$("repairKind").addEventListener("change", (event) => { state.repairKind = event.target.value; loadRepairs(); });
+$("repairCounts").addEventListener("click", (event) => {
+  const chip = event.target.closest("[data-repair-status]");
+  if (!chip) return;
+  state.repairStatus = state.repairStatus === chip.dataset.repairStatus ? "" : chip.dataset.repairStatus;
+  $("repairStatus").value = state.repairStatus;
+  loadRepairs();
+});
+$("repairsTable").addEventListener("change", async (event) => {
+  const select = event.target.closest("[data-repair-status-id]");
+  if (!select) return;
+  try {
+    const patch = { status: select.value, by: agentName() };
+    if (select.value === "已建檔") {
+      const current = state.repairs.find((item) => item.id === select.dataset.repairStatusId);
+      const caseNo = prompt("Skyfun 補助案號（可留空）", current?.subsidyCaseNo || "");
+      if (caseNo === null) {
+        loadRepairs();
+        return;
+      }
+      patch.subsidyCaseNo = caseNo.trim();
+    }
+    await api("/api/repairs/" + encodeURIComponent(select.dataset.repairStatusId), { method: "POST", body: JSON.stringify(patch) });
+    toast("修繕狀態已更新為「" + select.value + "」");
+    await loadRepairs();
+  } catch (error) {
+    toast(error.message);
+    loadRepairs();
+  }
+});
+$("repairsTable").addEventListener("click", async (event) => {
+  const download = event.target.closest("[data-download-media]");
+  if (download) {
+    downloadMedia(download.dataset.downloadMedia, download.dataset.filename).catch((error) => toast(error.message));
+    return;
+  }
+  const image = event.target.closest("img[data-media]");
+  if (image?.src) {
+    window.open(image.src, "_blank", "noopener");
+    return;
+  }
+  const open = event.target.closest("[data-open-thread]");
+  if (open) {
+    openThreadFromComplaint(open.dataset.openThread, open.dataset.threadScope).catch((error) => toast(error.message));
+    return;
+  }
+  const edit = event.target.closest("[data-repair-open]");
+  if (edit) openRepairModal(edit.dataset.repairOpen);
+});
+$("repairModalClose").addEventListener("click", () => closeDialog("repairModal"));
+$("repairModal").addEventListener("click", (event) => {
+  if (event.target.id === "repairModal") closeDialog("repairModal");
+  const download = event.target.closest("[data-download-media]");
+  if (download) downloadMedia(download.dataset.downloadMedia, download.dataset.filename).catch((error) => toast(error.message));
+  const open = event.target.closest("[data-open-thread]");
+  if (open) {
+    closeDialog("repairModal");
+    openThreadFromComplaint(open.dataset.openThread, open.dataset.threadScope).catch((error) => toast(error.message));
+  }
+});
+$("repairModal").addEventListener("submit", async (event) => {
+  const createForm = event.target.closest("#repairCreateForm");
+  const editForm = event.target.closest("#repairEditForm");
+  if (!createForm && !editForm) return;
+  event.preventDefault();
+  try {
+    if (createForm) {
+      const mediaIds = [...createForm.querySelectorAll('input[name="mediaIds"]:checked')].map((input) => input.value);
+      await api("/api/threads/" + encodeURIComponent(state.selectedId) + "/repair", {
+        method: "POST",
+        body: JSON.stringify({
+          description: createForm.description.value.trim(),
+          customerText: createForm.customerText.value.trim(),
+          address: createForm.address.value.trim(),
+          unit: createForm.unit.value.trim(),
+          caseKind: createForm.caseKind.value,
+          mediaIds,
+          by: agentName()
+        })
+      });
+      closeDialog("repairModal");
+      toast("已建立修繕紀錄");
+      await openThread(state.selectedId, false);
+      await pollNotifications();
+      return;
+    }
+    const id = editForm.dataset.id;
+    await api("/api/repairs/" + encodeURIComponent(id), {
+      method: "POST",
+      body: JSON.stringify({
+        description: editForm.description.value.trim(),
+        address: editForm.address.value.trim(),
+        unit: editForm.unit.value.trim(),
+        caseKind: editForm.caseKind.value,
+        status: editForm.status.value,
+        subsidyCaseNo: editForm.subsidyCaseNo.value.trim(),
+        note: editForm.note.value.trim(),
+        by: agentName()
+      })
+    });
+    const file = $("repairAttachFile")?.files?.[0];
+    if (file) {
+      await api("/api/repairs/" + encodeURIComponent(id) + "/attachments", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: $("repairAttachKind").value,
+          filename: file.name,
+          contentType: file.type,
+          data: await fileToBase64(file)
+        })
+      });
+    }
+    toast("修繕紀錄已更新");
+    await loadRepairs();
+    openRepairModal(id);
+    await pollNotifications();
+  } catch (error) {
+    toast(error.message);
+  }
+});
+$("reloadNotifications").addEventListener("click", () => loadNotifications());
+$("readAllNotifications").addEventListener("click", async () => {
+  try {
+    await api("/api/notifications/read-all", { method: "POST", body: "{}" });
+    await loadNotifications();
+    toast("通知已全部標成已讀");
+  } catch (error) {
+    toast(error.message);
+  }
+});
+$("notificationsList").addEventListener("click", async (event) => {
+  const read = event.target.closest("[data-read-notify]");
+  if (read) {
+    try {
+      await api("/api/notifications/" + encodeURIComponent(read.dataset.readNotify) + "/read", { method: "POST", body: "{}" });
+      await loadNotifications();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  const repair = event.target.closest("[data-open-repair]");
+  if (repair) {
+    const item = state.notifications.find((row) => row.repairId === repair.dataset.openRepair);
+    if (item && !item.read) {
+      api("/api/notifications/" + encodeURIComponent(item.id) + "/read", { method: "POST", body: "{}" }).catch(() => {});
+    }
+    openRepairRecord(repair.dataset.openRepair).catch((error) => toast(error.message));
+    return;
+  }
+  const thread = event.target.closest("[data-open-thread]");
+  if (thread) openThreadFromComplaint(thread.dataset.openThread).catch((error) => toast(error.message));
 });
