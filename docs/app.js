@@ -92,16 +92,23 @@ async function api(path, options = {}) {
   return data;
 }
 
+function syncMessagesLayout() {
+  const onMessages = !$("app").hidden && !$("messagesPage").hidden;
+  document.body.classList.toggle("desk-messages", onMessages);
+}
+
 function showLogin(message = "") {
   $("login").hidden = false;
   $("app").hidden = true;
   $("loginError").hidden = !message;
   $("loginError").textContent = message;
+  syncMessagesLayout();
 }
 
 function showApp() {
   $("login").hidden = true;
   $("app").hidden = false;
+  syncMessagesLayout();
 }
 
 function showAuthTab(which) {
@@ -538,8 +545,10 @@ async function openThread(id, resetDraft) {
   if (listed) listed.unread = 0;
   if (resetDraft) $("draft").value = "";
   renderList();
-  renderChat();
   if (window.innerWidth <= 780) $("split").classList.add("chat-open");
+  renderChat();
+  const box = $("messages");
+  if (resetDraft) box.scrollTop = box.scrollHeight;
 }
 
 async function act(path, body) {
@@ -844,6 +853,7 @@ $("nav").addEventListener("click", (event) => {
     $("otherTitle").textContent = navLabel(item);
     $("otherSub").textContent = item.dataset.desc || "正式收發都在訊息中心。";
   }
+  syncMessagesLayout();
   closeMobileNav();
 });
 
