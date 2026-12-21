@@ -69,6 +69,22 @@ export default {
         return json(await desk(env).updateComplaint(id, body, actorName(me, body.by)), 200, request);
       }
 
+      const mediaMatch = url.pathname.match(/^\/api\/media\/([^/]+)$/);
+      if (request.method === "GET" && mediaMatch) {
+        const media = await desk(env).getMedia(decodeURIComponent(mediaMatch[1]));
+        if (!media) return json({ error: "找不到這張圖片" }, 404, request);
+        return new Response(media.bytes, {
+          status: 200,
+          headers: {
+            "Content-Type": media.contentType || "application/octet-stream",
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "inline",
+            ...cors(request)
+          }
+        });
+      }
+
       if (request.method === "GET" && url.pathname === "/api/bootstrap") {
         const data = await desk(env).bootstrap(url.searchParams.get("scope") || "公司件");
         data.webhookUrl = `${url.origin}/line/webhook`;
