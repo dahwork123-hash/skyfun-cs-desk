@@ -1,6 +1,8 @@
 const state = {
   token: localStorage.getItem("csToken") || "",
-  api: "https://skyfun-cs-desk.jeff54317.workers.dev",
+  api: (location.hostname === "localhost" || location.hostname === "127.0.0.1")
+    ? "http://127.0.0.1:8787"
+    : "https://skyfun-cs-desk.jeff54317.workers.dev",
   scope: "公司件",
   status: "human",
   region: "all",
@@ -38,6 +40,20 @@ const $ = (id) => document.getElementById(id);
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]));
 }
+
+function displayText(value) {
+  let text = String(value ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (text.includes("\\n") || text.includes("\\r")) {
+    text = text.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\\r/g, "\n");
+  }
+  return text;
+}
+
+function previewText(value) {
+  return displayText(value).replace(/\s+/g, " ").trim() || "尚無訊息";
+}
+
+const imageUrls = new Map();
 
 function toast(text) {
   const node = $("toast");
@@ -231,7 +247,7 @@ function renderList() {
         </div>
         <span class="badge ${look.badge}">${esc(look.label)}</span>
       </div>
-      <div class="message-snippet">${esc(thread.lastText || "尚無訊息")}</div>
+      <div class="message-snippet">${esc(previewText(thread.lastText))}</div>
       <div class="message-routing">
         <span>負責人員：<b>${esc(thread.assignee || "尚未指定")}</b></span>
         ${showClock ? `<span>時間：<b>${clock(thread.lastAt)}</b></span>` : "<span></span>"}
@@ -268,20 +284,57 @@ function renderChat() {
   $("deleteThread").hidden = state.user?.role !== "admin";
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
   const messages = (state.detail.messages || []).map((message) => {
-    if (message.role === "system") return `<div class="system-line">${esc(message.text)}</div>`;
+    if (message.role === "system") return `<div class="system-line">${esc(displayText(message.text))}</div>`;
     const mine = message.role === "agent" || message.role === "ai";
     const who = message.role === "ai" ? "Grok Bot" : message.sender || (mine ? "客服" : thread.displayName);
-    return `<div class="bubble-row${mine ? " me" : ""}"><div class="bubble">${esc(message.text)}</div><span class="bubble-meta">${esc(who)} · ${clock(message.at)}</span></div>`;
+    return `<div class="bubble-row${mine ? " me" : ""}"><div class="bubble">${bubbleBody(message)}</div><span class="bubble-meta">${esc(who)} · ${clock(message.at)}</span></div>`;
   }).join("");
   const suggestion = thread.suggestedReply
-    ? `<article class="suggestion"><b>Grok Bot 草稿</b><p>${esc(thread.suggestedReply)}</p><button class="btn primary" id="useSuggestion" type="button">改由人工送出這則</button></article>`
+    ? `<article class="suggestion"><b>Grok Bot 草稿</b><p>${esc(displayText(thread.suggestedReply))}</p><button class="btn primary" id="useSuggestion" type="button">改由人工送出這則</button></article>`
     : "";
   box.innerHTML = `<div class="thread">${messages || `<div class="system-line">這段對話還沒有訊息</div>`}</div>${suggestion}`;
+  hydrateChatImages(box);
   if (stick) box.scrollTop = box.scrollHeight;
   draft.disabled = false;
   draft.placeholder = `回覆${thread.displayName}，這則訊息會送到官方帳號`;
   send.disabled = state.sending;
   renderDetail(thread);
+}
+
+function bubbleBody(message) {
+  const imageLike = message.kind === "image" || message.mediaId || message.text === "[圖片]";
+  if (imageLike && message.mediaId) {
+    return `<img class="bubble-image" data-media="${esc(message.mediaId)}" alt="聊天圖片">`;
+  }
+  if (imageLike) {
+    return `<span>[圖片]</span><div class="bubble-image-note">這張圖當時沒有保存，無法再顯示原圖。</div>`;
+  }
+  return esc(displayText(message.text));
+}
+
+async function hydrateChatImages(box) {
+  const images = [...box.querySelectorAll("img[data-media]")];
+  await Promise.all(images.map(async (img) => {
+    const id = img.dataset.media;
+    try {
+      if (!imageUrls.has(id)) {
+        const response = await fetch(apiUrl(`/api/media/${encodeURIComponent(id)}`), {
+          headers: state.token ? { Authorization: `Bearer ${state.token}` } : {}
+        });
+        if (response.status === 401) {
+          state.token = "";
+          localStorage.removeItem("csToken");
+          showLogin("登入已逾期，請重新進入");
+          return;
+        }
+        if (!response.ok) throw new Error("圖片載入失敗");
+        imageUrls.set(id, URL.createObjectURL(await response.blob()));
+      }
+      img.src = imageUrls.get(id);
+    } catch {
+      img.replaceWith(Object.assign(document.createElement("span"), { textContent: "[圖片]" }));
+    }
+  }));
 }
 
 function renderDetail(thread) {
@@ -868,6 +921,11 @@ $("draft").addEventListener("keydown", (event) => {
 });
 
 $("messages").addEventListener("click", async (event) => {
+  const image = event.target.closest("img.bubble-image");
+  if (image?.src) {
+    window.open(image.src, "_blank", "noopener");
+    return;
+  }
   if (event.target.id !== "useSuggestion" || !state.selectedId) return;
   try {
     await act(`/api/threads/${encodeURIComponent(state.selectedId)}/suggestion`, { assignee: agentName() });
