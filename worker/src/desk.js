@@ -72,6 +72,18 @@ export class Desk extends DurableObject {
         at INTEGER NOT NULL
       )`);
       this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, at)`);
+      const messageCols = this.ctx.storage.sql.exec("PRAGMA table_info(messages)").toArray().map((c) => c.name);
+      if (!messageCols.includes("kind")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'");
+      if (!messageCols.includes("media_id")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN media_id TEXT NOT NULL DEFAULT ''");
+      if (!messageCols.includes("line_message_id")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN line_message_id TEXT NOT NULL DEFAULT ''");
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS media (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        bytes BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+      )`);
+      this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS media_thread ON media(thread_id)`);
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS complaints (
         id TEXT PRIMARY KEY,
         thread_id TEXT NOT NULL,
@@ -262,12 +274,13 @@ export class Desk extends DurableObject {
     return { scope: chosen, threads, counts, unread, flags: this.flags() };
   }
 
-  getThread(id) {
+  async getThread(id) {
     const thread = this.thread(id);
+    await this.recoverMissingImages(id);
     const messages = rows(this.ctx.storage.sql.exec(
-      "SELECT id, role, sender, text, at FROM messages WHERE thread_id = ? ORDER BY at ASC, id ASC",
+      "SELECT id, role, sender, text, at, kind, media_id, line_message_id FROM messages WHERE thread_id = ? ORDER BY at ASC, id ASC",
       id
-    ));
+    )).map(publicMessage);
     const complaints = rows(this.ctx.storage.sql.exec(
       "SELECT * FROM complaints WHERE thread_id = ? ORDER BY created_at DESC",
       id
@@ -398,6 +411,8 @@ export class Desk extends DurableObject {
     const userId = event.source.userId;
     const incoming = event.type === "follow" ? "使用者加入官方帳號" : messageLabel(event.message);
     if (!incoming) return null;
+    const lineMessageId = event.message?.id ? String(event.message.id) : "";
+    const imageMediaId = event.message?.type === "image" ? await this.storeIncomingImage(userId, event.message) : "";
     const now = Date.now();
     let thread = rows(this.ctx.storage.sql.exec("SELECT * FROM threads WHERE id = ?", userId))[0];
     if (!thread) {
@@ -445,7 +460,11 @@ export class Desk extends DurableObject {
       wake = this.wakePayload(thread, incoming, event);
     }
 
-    this.addMessage(userId, "user", thread.display_name, incoming, now + 1);
+    this.addMessage(userId, "user", thread.display_name, incoming, now + 1, {
+      kind: event.message?.type === "image" ? "image" : "text",
+      mediaId: imageMediaId,
+      lineMessageId
+    });
     this.ctx.storage.sql.exec(
       `UPDATE threads SET status = ?, accepted = ?, ai_enabled = ?, queued_at = ?, ai_deadline = ?,
         reply_token = ?, reply_token_at = ?, last_text = ?, last_role = 'user', last_at = ?, unread = unread + 1, updated_at = ?
@@ -846,7 +865,8 @@ export class Desk extends DurableObject {
     const samples = [
       ["demo-landlord", "測試房東", "human", "北區", "房東", "請問合約什麼時候到期？我想先了解續約。", 0, now - 4 * 60 * 1000],
       ["demo-tenant", "測試房客", "ai", "中區", "房客", "租金可以在哪裡查？", 1, now - 30 * 1000],
-      ["demo-lead", "測試新客戶", "normal", "南區", "新客戶", "想先了解社會住宅申請方式。", 0, now - 2 * 60 * 60 * 1000]
+      ["demo-lead", "測試新客戶", "normal", "南區", "新客戶", "想先了解社會住宅申請方式。", 0, now - 2 * 60 * 60 * 1000],
+      ["demo-media", "測試圖片與換行", "human", "北區", "房客", "我想詢問加入社宅條件", 0, now - 90 * 1000]
     ];
     for (const [id, name, status, region, audience, text, ai, at] of samples) {
       const exists = rows(this.ctx.storage.sql.exec("SELECT id FROM threads WHERE id = ?", id))[0];
@@ -870,7 +890,32 @@ export class Desk extends DurableObject {
       );
       this.addMessage(id, "user", name, text, at);
     }
+    this.seedMultilineAndImage(now);
     return { ok: true };
+  }
+
+  seedMultilineAndImage(now) {
+    const id = "demo-media";
+    const exists = rows(this.ctx.storage.sql.exec("SELECT id FROM messages WHERE thread_id = ? LIMIT 1", id))[0];
+    if (!exists) return;
+    const already = rows(this.ctx.storage.sql.exec("SELECT id FROM messages WHERE thread_id = ? AND role = 'ai' LIMIT 1", id))[0];
+    if (already) return;
+    const reply = [
+      "加入社宅的條件，房東的房子和房客的承租資格要分別看。",
+      "",
+      "【房東：房子條件】",
+      "① 合法住宅",
+      "② 屋齡與面積符合規定",
+      "",
+      "※ 實際仍以現場審核為準。",
+      "",
+      "【聯絡我們】",
+      "0809-092-177"
+    ].join("\n");
+    this.addMessage(id, "ai", "Grok Bot", reply, now - 80 * 1000);
+    const mediaId = this.saveMedia(id, "image/png", demoPngBytes());
+    this.addMessage(id, "user", "測試圖片與換行", "[圖片]", now - 70 * 1000, { kind: "image", mediaId });
+    this.touch(id, "[圖片]", "user", now - 70 * 1000);
   }
 
   wakePayload(thread, text, event, followup = false) {
@@ -960,16 +1005,63 @@ export class Desk extends DurableObject {
     this.addMessage(thread.id, "system", "", note, now);
   }
 
-  addMessage(threadId, role, sender, text, at) {
+  addMessage(threadId, role, sender, text, at, extra = {}) {
     this.ctx.storage.sql.exec(
-      "INSERT INTO messages (id, thread_id, role, sender, text, at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO messages (id, thread_id, role, sender, text, at, kind, media_id, line_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       crypto.randomUUID(),
       threadId,
       role,
       sender,
       text,
-      at
+      at,
+      extra.kind || "text",
+      extra.mediaId || "",
+      extra.lineMessageId || ""
     );
+  }
+
+  saveMedia(threadId, contentType, bytes) {
+    const id = crypto.randomUUID();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO media (id, thread_id, content_type, bytes, created_at) VALUES (?, ?, ?, ?, ?)",
+      id,
+      threadId,
+      contentType,
+      bytes,
+      Date.now()
+    );
+    return id;
+  }
+
+  getMedia(id) {
+    const row = rows(this.ctx.storage.sql.exec(
+      "SELECT id, thread_id, content_type, bytes FROM media WHERE id = ?",
+      String(id || "")
+    ))[0];
+    if (!row) return null;
+    return { id: row.id, threadId: row.thread_id, contentType: row.content_type, bytes: asBytes(row.bytes) };
+  }
+
+  async recoverMissingImages(threadId) {
+    const missing = rows(this.ctx.storage.sql.exec(
+      "SELECT id, line_message_id FROM messages WHERE thread_id = ? AND kind = 'image' AND media_id = '' AND line_message_id <> ''",
+      threadId
+    ));
+    for (const message of missing) {
+      const mediaId = await this.storeIncomingImage(threadId, { id: message.line_message_id, type: "image", contentProvider: { type: "line" } });
+      if (mediaId) this.ctx.storage.sql.exec("UPDATE messages SET media_id = ? WHERE id = ?", mediaId, message.id);
+    }
+  }
+
+  async storeIncomingImage(threadId, message) {
+    try {
+      const fetched = await fetchLineImage(this.env, message);
+      if (!fetched) return "";
+      return this.saveMedia(threadId, fetched.contentType, fetched.bytes);
+    } catch (error) {
+      console.log(JSON.stringify({ event: "line_image_store_failed", message: error instanceof Error ? error.message : "unknown" }));
+      return "";
+    }
   }
 
   touch(id, text, role, now) {
@@ -1004,6 +1096,7 @@ export class Desk extends DurableObject {
     const messages = rows(sql.exec("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?", id))[0];
     const complaints = rows(sql.exec("SELECT COUNT(*) AS n FROM complaints WHERE thread_id = ?", id))[0];
     sql.exec("DELETE FROM messages WHERE thread_id = ?", id);
+    sql.exec("DELETE FROM media WHERE thread_id = ?", id);
     sql.exec("DELETE FROM complaints WHERE thread_id = ?", id);
     sql.exec("DELETE FROM threads WHERE id = ?", id);
     await this.scheduleAlarm();
@@ -1041,8 +1134,95 @@ function messageLabel(message) {
   return names[message.type] || "[不支援的訊息]";
 }
 
+function publicMessage(row) {
+  return {
+    id: row.id,
+    role: row.role,
+    sender: row.sender,
+    text: row.kind === "image" ? row.text : cleanText(row.text),
+    at: row.at,
+    kind: row.kind || (row.media_id ? "image" : "text"),
+    mediaId: row.media_id || ""
+  };
+}
+
 function cleanText(value) {
-  return String(value || "").replace(/\u0000/g, "").trim().slice(0, 4900);
+  let text = String(value || "").replace(/\u0000/g, "");
+  text = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\u2028|\u2029/g, "\n");
+  // Grok sometimes puts the two characters \ and n in the reply instead of a real line break.
+  if (text.includes("\\n") || text.includes("\\r")) {
+    text = text.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\\r/g, "\n");
+  }
+  return text.trim().slice(0, 4900);
+}
+
+const MAX_IMAGE_BYTES = 7_500_000;
+const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+
+async function fetchLineImage(env, message) {
+  if (!message?.id && message?.contentProvider?.type !== "external") return null;
+  if (message.contentProvider?.type === "external") {
+    return fetchExternalImage(message.contentProvider.originalContentUrl || message.contentProvider.previewImageUrl);
+  }
+  if (!env.LINE_CHANNEL_ACCESS_TOKEN || !message.id) return null;
+  const original = await fetchLineContent(env, message.id, "");
+  if (original) return original;
+  return fetchLineContent(env, message.id, "/preview");
+}
+
+async function fetchLineContent(env, messageId, suffix) {
+  const response = await fetch(`https://api-data.line.me/v2/bot/message/${encodeURIComponent(messageId)}/content${suffix}`, {
+    headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` }
+  });
+  if (!response.ok) return null;
+  return readImageResponse(response);
+}
+
+async function fetchExternalImage(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url || ""));
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  const response = await fetch(parsed.toString());
+  if (!response.ok) return null;
+  return readImageResponse(response);
+}
+
+async function readImageResponse(response) {
+  const contentType = String(response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const buffer = new Uint8Array(await response.arrayBuffer());
+  if (!buffer.byteLength || buffer.byteLength > MAX_IMAGE_BYTES) return null;
+  const type = IMAGE_TYPES.has(contentType) ? contentType : sniffImageType(buffer);
+  if (!type) return null;
+  return { contentType: type, bytes: buffer };
+}
+
+function sniffImageType(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "image/gif";
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return "image/webp";
+  return "";
+}
+
+function asBytes(value) {
+  if (!value) return new Uint8Array();
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return Uint8Array.from(value);
+  return new Uint8Array();
+}
+
+function demoPngBytes() {
+  const raw = "iVBORw0KGgoAAAANSUhEUgAAAeAAAAFACAIAAADrqjgsAAAHaUlEQVR42u3csU0DMABFwcyQNegyBhmBBSKxAwMwBWEWpCgj0NPTMECK1CkAgZ/sk94C/pav9Ob5sJUkBduYQJIALUkCtCQBWpIEaEkCtCQJ0JKkbwP99fkhSfqHAC1JgJYkAVqSAC1JArQkARrQkgRoSRKgJQnQkiRASxKgAS1JgJYkAVqSAC1JArQkAVqSBGhJAjSgJQnQkiRASxKgJUmAliRAA1qSAC1JArQkAVqSBGhJArTVJAnQkgRoQEsSoCVJgJYkQEuSAC1JgAa0JAFakgRoSQK0JAnQkgRoQEsSoCUJ0ICWJEBLkgAtSYCWJAFakgANaEkCtCQJ0JIEaEkSoCUJ0ICWJEBLkgAtSYCWJAFakgAtSQK0JAEa0JIEaEkSoCUJ0JIkQEsSoAEtSYCWJAFakgAtSQK0JAFakgRoSQI0oCUJ0Pr5be13RpAADeiiztdMIQEa0EWdGS0BGtBdnRktARrQXZ0ZLQEa0F2dGS0BGtBdnRktARrQXZ0ZLQEa0F2dGS0BGtBdnRktARrQXZ0ZLQEa0F2dGS0BGtBdnRktARrQXZ0Z/ZveT6+aOEBrvM6MBrQA7T13dWY0oAVodXVmNKAFaHV1ZjSgBWh1dWY0oAVodXVmNKAFaHV1ZjSgBWh1dWY0oAVodXVmNKABDWh1dWY0oAENaHV1ZjSgAQ1odXVmNKABDWh1dWY0oAENaHV1ZjSgAQ1odXVmNKABDWh1dWY0oAENaDrvGA1oARrQdGY0oAVoTaQzowENaEDTmdGAFqABTWdGA1qA1kw6r2w0wgANaDozGtACNKDpzGhAC9CaT+cFjUYYoAFNZ0YDWoAGNJ0ZDWgBms6MBrQADWg6MxrQAjSg6byY0QgDNKDpzGhAC9CApjOjAS1A05nRgBagAU1nRgNagAY0nRczGmGABjSdGQ1oARrQdGY0oAVoOjMa0AI0oOnMaEAL0ICm82JG/x0NTy9vwVY7AqDpzGhAAxrQgKYzowENaEAvCDRk1zQa0IAGNJ0ZDWhAAxrQdGY0oAENaDprAqMBDWhA05nRgAY0oAFNZ0YDGtCAprMmMBrQgAY0nRkNaEADGtB0ZjSgAQ1oOmsCowENaEDTmdGABjSgAU1nRgMa0ICmsyYwGtCABjSdFTUa0IAGNJ0VNRrQgAY0nRU1GtCABjSdFTUa0IAGNJ0VNRrQgAY0nRU1GtCABjSdFTUa0IAGNJ0VNRrQgAY0nRU1GtCABjSdFTUa0IAGNJ0VNRrQgAY0nRU1GtCABjSdFTUa0IAGNJ0VNRrQgAY0nRU1GtCABjSdFTUa0IAGNJ0VNRrQgAY0nRU1GtCABjSdFTUa0IAGNJ0VNRrQgAY0nRU1GtCABvTgzscHDc+H/YAGNKABDWhAAxrQgBagAQ1oQAMa0IAGNKABLUADGtCABjSgAQ1oQAMa0AI0oAENaEADGtCABjSgBWhAAxrQgBagAQ1oQAMa0IAGNKABLUADGtCABjSgAQ1oQANagAY0oAENaEADGtCABjSgAQ1oQAMa0AK0cgEa0AK0AA1oQAMa0AI0oAVoARrQgAY0oAVoQAvQgAY0oAEtQAvQgAY0oAEtQANagBagAQ1oQANagAa0AE0xQAMa0IAGtAANaEADGtACNKAFaAEa0IAGNKAFaEAL0AI0oAENaEAL0IDmI6ABDWhAA1qAFqABDWhAA1qABrQAXerx/i4YoAENaEADGtCABrQADWhAAxrQgAY0oAENaAEa0IAGNKAFaEADGtCABjSgAQ1oQAvQgAY0oAENaEADGtCABjSgAQ1oQAvQgAY0oAENaEADGtCAFqABDWhAA1qABjSgAQ1oQAMa0IAGtAANaEADGtCABjSgAQ1oARrQgAY0oAENaEADGtCABjSgAQ1oSRKgJQnQgJYkQEuSAC1JgJYkAVqSAC1JArQkARrQkgRoSRKgJQnQkiRASxKgAS1JgJYkAVqSAC1JArQkAdpqkgRoSQI0oCUJ0JIkQEsSoCVJgJYkQANakgAtSQK0JAFakgRoSQI0oCUJ0JIkQEsSoCVJgJYkQEuSAC1JgAa0JAFakgRoSQK0JGkM0JKksQFakgAtSQK0JAFakgRoSQK0JAnQkqSbXQA5pxby4jRwmwAAAABJRU5ErkJggg==";
+  const binary = atob(raw);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
 }
 
 function cleanLabel(value) {
