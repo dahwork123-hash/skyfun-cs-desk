@@ -6,6 +6,8 @@ const AUDIENCES = ["未綁定", "房東", "房客", "新客戶"];
 const SCOPES = ["公司件", "業務件"];
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const AI_WAIT_MS = 45 * 1000;
+const HUMAN_IDLE_MS = 30 * 60 * 1000;
+const HUMAN_IDLE_NOTE = "人工超過 30 分鐘未回覆，已自動交回 AI 自動回覆。";
 const FOLLOWUP_MIN_INTERVAL_MS = 20 * 1000;
 const PBKDF2_ITERATIONS = 100000;
 
@@ -109,6 +111,14 @@ export class Desk extends DurableObject {
       this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS complaints_thread ON complaints(thread_id, created_at)`);
       const threadCols = this.ctx.storage.sql.exec("PRAGMA table_info(threads)").toArray().map((c) => c.name);
       if (!threadCols.includes("followup_wake_at")) this.ctx.storage.sql.exec("ALTER TABLE threads ADD COLUMN followup_wake_at INTEGER");
+      if (!threadCols.includes("human_deadline")) this.ctx.storage.sql.exec("ALTER TABLE threads ADD COLUMN human_deadline INTEGER");
+      // Threads already in human handling get a fresh 30-minute window from this start,
+      // so a deploy does not immediately dump the whole queue back to AI.
+      this.ctx.storage.sql.exec(
+        "UPDATE threads SET human_deadline = ? WHERE status = 'human' AND human_deadline IS NULL",
+        Date.now() + HUMAN_IDLE_MS
+      );
+      await this.scheduleAlarm();
     });
   }
 
@@ -325,10 +335,12 @@ export class Desk extends DurableObject {
     const sent = await this.sendLine(thread, body);
     this.addMessage(id, "agent", name, body, now);
     this.touch(id, body, "agent", now);
+    this.armHumanIdle(id, now, true);
+    await this.scheduleAlarm();
     return { ok: true, mode: sent.mode };
   }
 
-  takeover(id, assignee) {
+  async takeover(id, assignee) {
     this.thread(id);
     const name = cleanLabel(assignee) || "客服";
     const now = Date.now();
@@ -339,31 +351,30 @@ export class Desk extends DurableObject {
       id
     );
     this.addMessage(id, "system", "", `${name} 已接手，Grok Bot 停止自動回覆`, now);
+    this.armHumanIdle(id, now, false);
+    await this.scheduleAlarm();
     return { ok: true };
   }
 
-  release(id) {
+  async release(id) {
     const thread = this.thread(id);
     if (!this.flags().grok) throw Object.assign(new Error("尚未設定 Grok Bot，無法交回自動回覆"), { status: 400 });
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      "UPDATE threads SET status = 'ai', accepted = 0, ai_enabled = 1, assignee = '', ai_deadline = NULL, updated_at = ? WHERE id = ?",
-      now,
-      id
-    );
-    this.addMessage(id, "system", "", "已交回 Grok Bot。下一則客人訊息會再請 AI 回覆。", now);
+    this.handBackToAi(id, now, "已交回 Grok Bot。下一則客人訊息會再請 AI 回覆。");
+    await this.scheduleAlarm();
     return { ok: true, threadId: thread.id };
   }
 
-  markNormal(id) {
+  async markNormal(id) {
     this.thread(id);
     const now = Date.now();
     this.ctx.storage.sql.exec(
-      "UPDATE threads SET status = 'normal', accepted = 0, ai_enabled = 0, ai_deadline = NULL, queued_at = NULL, updated_at = ? WHERE id = ?",
+      "UPDATE threads SET status = 'normal', accepted = 0, ai_enabled = 0, ai_deadline = NULL, human_deadline = NULL, queued_at = NULL, updated_at = ? WHERE id = ?",
       now,
       id
     );
     this.addMessage(id, "system", "", "對話已標成一般狀態，AI 與轉人工都先停止。", now);
+    await this.scheduleAlarm();
     return { ok: true };
   }
 
@@ -431,6 +442,11 @@ export class Desk extends DurableObject {
 
     const handoff = event.type === "message" && event.message?.type !== "text" && event.message?.type !== "image" || HANDOFF.test(incoming);
     const grokReady = this.flags().grok;
+    // If staff stayed silent past the idle window, hand back before this message is routed
+    // so the customer is answered by AI unless they are asking for a human again.
+    if (thread.status === "human" && this.maybeAutoReleaseIdle(thread.id, now)) {
+      thread = this.thread(userId);
+    }
     let status = thread.status;
     let accepted = thread.accepted;
     let aiEnabled = thread.ai_enabled;
@@ -481,6 +497,8 @@ export class Desk extends DurableObject {
       now + 1,
       userId
     );
+    if (status === "human") this.armHumanIdle(userId, now, false);
+    else this.clearHumanIdle(userId);
     await this.scheduleAlarm();
 
     // Thread already waiting for a human (not yet accepted): keep it queued exactly as above,
@@ -583,6 +601,7 @@ export class Desk extends DurableObject {
     const secret = this.env.GROK_CALLBACK_SECRET || "";
     if (reply && secret && String(reply).includes(secret)) {
       this.parkDraft(thread, "AI 回覆內容異常，已改由人工處理。", now);
+      await this.scheduleAlarm();
       return { ok: true, sent: false };
     }
     if (thread.status !== "ai" || !thread.ai_enabled) {
@@ -597,6 +616,7 @@ export class Desk extends DurableObject {
         await this.sendLine(thread, cleanText(reply));
       } catch (error) {
         this.parkDraft(thread, `自動回覆沒有送到官方帳號：${error.message}`, now, cleanText(reply));
+        await this.scheduleAlarm();
         return { ok: false, sent: false };
       }
       this.addMessage(threadId, "ai", "Grok Bot", cleanText(reply), now);
@@ -609,6 +629,7 @@ export class Desk extends DurableObject {
         threadId
       );
       this.addMessage(threadId, "system", "", reason || "Grok Bot 已回覆客人，並轉交人工處理。", now + 1);
+      this.armHumanIdle(threadId, now, true);
       await this.scheduleAlarm();
       return { ok: true, sent: true, handoff: true };
     }
@@ -621,6 +642,7 @@ export class Desk extends DurableObject {
         threadId
       );
       this.addMessage(threadId, "system", "", reason || "Grok Bot 判斷這題需要人工處理。", now);
+      this.armHumanIdle(threadId, now, true);
       await this.scheduleAlarm();
       return { ok: true, sent: false, handoff: true };
     }
@@ -628,11 +650,12 @@ export class Desk extends DurableObject {
       await this.sendLine(thread, cleanText(reply));
     } catch (error) {
       this.parkDraft(thread, `自動回覆沒有送到官方帳號：${error.message}`, now, cleanText(reply));
+      await this.scheduleAlarm();
       return { ok: false, sent: false };
     }
     this.addMessage(threadId, "ai", "Grok Bot", cleanText(reply), now);
     this.ctx.storage.sql.exec(
-      "UPDATE threads SET ai_deadline = NULL, suggested_reply = '', last_text = ?, last_role = 'ai', last_at = ?, updated_at = ? WHERE id = ?",
+      "UPDATE threads SET ai_deadline = NULL, human_deadline = NULL, suggested_reply = '', last_text = ?, last_role = 'ai', last_at = ?, updated_at = ? WHERE id = ?",
       cleanText(reply),
       now,
       now,
@@ -655,7 +678,9 @@ export class Desk extends DurableObject {
         row.id
       );
       this.addMessage(row.id, "system", "", "Grok Bot 超過 45 秒沒有回覆，已改由人工處理。", now);
+      this.armHumanIdle(row.id, now, true);
     }
+    this.releaseIdleHumans(now);
     await this.scheduleAlarm();
   }
 
@@ -891,6 +916,10 @@ export class Desk extends DurableObject {
       this.addMessage(id, "user", name, text, at);
     }
     this.seedMultilineAndImage(now);
+    for (const [id, , status] of samples) {
+      if (status === "human") this.armHumanIdle(id, now, false);
+    }
+    await this.scheduleAlarm();
     return { ok: true };
   }
 
@@ -1003,6 +1032,7 @@ export class Desk extends DurableObject {
       thread.id
     );
     this.addMessage(thread.id, "system", "", note, now);
+    this.armHumanIdle(thread.id, now, true);
   }
 
   addMessage(threadId, role, sender, text, at, extra = {}) {
@@ -1082,9 +1112,69 @@ export class Desk extends DurableObject {
   }
 
   async scheduleAlarm() {
-    const next = rows(this.ctx.storage.sql.exec("SELECT MIN(ai_deadline) AS t FROM threads WHERE ai_deadline IS NOT NULL"))[0];
-    if (next?.t) await this.ctx.storage.setAlarm(Number(next.t));
+    const ai = rows(this.ctx.storage.sql.exec("SELECT MIN(ai_deadline) AS t FROM threads WHERE ai_deadline IS NOT NULL"))[0];
+    const human = this.flags().grok
+      ? rows(this.ctx.storage.sql.exec(
+        "SELECT MIN(human_deadline) AS t FROM threads WHERE status = 'human' AND human_deadline IS NOT NULL"
+      ))[0]
+      : null;
+    const times = [ai?.t, human?.t].map(Number).filter((t) => Number.isFinite(t) && t > 0);
+    if (times.length) await this.ctx.storage.setAlarm(Math.min(...times));
     else await this.ctx.storage.deleteAlarm();
+  }
+
+  armHumanIdle(id, now, reset) {
+    const thread = rows(this.ctx.storage.sql.exec("SELECT status, human_deadline FROM threads WHERE id = ?", id))[0];
+    if (!thread || thread.status !== "human") {
+      this.clearHumanIdle(id);
+      return;
+    }
+    if (!reset && thread.human_deadline) return;
+    this.ctx.storage.sql.exec("UPDATE threads SET human_deadline = ? WHERE id = ?", now + HUMAN_IDLE_MS, id);
+  }
+
+  clearHumanIdle(id) {
+    this.ctx.storage.sql.exec("UPDATE threads SET human_deadline = NULL WHERE id = ?", id);
+  }
+
+  // Same end state as 交回 Grok Bot: AI on, not accepted, no assignee. Complaints stay as they are.
+  handBackToAi(id, now, note) {
+    this.ctx.storage.sql.exec(
+      "UPDATE threads SET status = 'ai', accepted = 0, ai_enabled = 1, assignee = '', ai_deadline = NULL, human_deadline = NULL, updated_at = ? WHERE id = ?",
+      now,
+      id
+    );
+    this.addMessage(id, "system", "", note, now);
+  }
+
+  maybeAutoReleaseIdle(id, now) {
+    if (!this.flags().grok) return false;
+    const thread = rows(this.ctx.storage.sql.exec(
+      "SELECT status, human_deadline FROM threads WHERE id = ?",
+      id
+    ))[0];
+    if (!thread || thread.status !== "human" || !thread.human_deadline || Number(thread.human_deadline) > now) return false;
+    return this.autoHandBackToAi(id, now);
+  }
+
+  releaseIdleHumans(now) {
+    if (!this.flags().grok) return;
+    const due = rows(this.ctx.storage.sql.exec(
+      "SELECT id FROM threads WHERE status = 'human' AND human_deadline IS NOT NULL AND human_deadline <= ?",
+      now
+    ));
+    for (const row of due) this.autoHandBackToAi(row.id, now);
+  }
+
+  autoHandBackToAi(id, now) {
+    const cursor = this.ctx.storage.sql.exec(
+      "UPDATE threads SET status = 'ai', accepted = 0, ai_enabled = 1, assignee = '', ai_deadline = NULL, human_deadline = NULL, updated_at = ? WHERE id = ? AND status = 'human'",
+      now,
+      id
+    );
+    if (!cursor.rowsWritten) return false;
+    this.addMessage(id, "system", "", HUMAN_IDLE_NOTE, now);
+    return true;
   }
 
   // Admin deletes a whole case: thread, messages and complaints. Queue position and AI timer
