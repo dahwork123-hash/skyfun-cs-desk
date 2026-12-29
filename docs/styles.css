@@ -242,6 +242,7 @@ button:active { transform: scale(.96); }
 .swatch-red { background: #d8735c; }
 .swatch-green { background: #77a579; }
 .region-filter { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 800; color: var(--muted); }
+.route-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .region-filter select, .message-toolbar select {
   border: 1px solid var(--line);
   border-radius: 9px;

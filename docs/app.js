@@ -6,6 +6,9 @@ const state = {
   scope: "公司件",
   status: "human",
   region: "all",
+  viewReady: false,
+  roster: { specialists: [], counties: [], rosterCounties: [] },
+  routing: { specialist: "", counties: [], onRoster: false, defaultView: "all" },
   sort: "latest",
   query: "",
   threads: [],
@@ -153,8 +156,14 @@ async function loadUsers() {
       box.innerHTML = `<div class="accounts-empty">目前沒有註冊的帳號</div>`;
       return;
     }
-    box.innerHTML = `<table class="account-table"><thead><tr><th>帳號</th><th>姓名</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
-      <td>${esc(u.username)}</td><td>${esc(u.displayName || "—")}</td><td>${esc(USER_STATUS[u.status] || u.status)}</td>
+    const specialists = state.roster.specialists || [];
+    box.innerHTML = `<table class="account-table"><thead><tr><th>帳號</th><th>姓名</th><th>負責專員</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
+      <td>${esc(u.username)}</td><td>${esc(u.displayName || "—")}</td>
+      <td><select data-roster-user="${esc(u.username)}" aria-label="設定負責專員">
+        <option value="">未指定</option>
+        ${specialists.map((item) => `<option value="${esc(item.name)}" ${item.name === (u.specialist || u.resolvedSpecialist) ? "selected" : ""}>${esc(item.name)}</option>`).join("")}
+      </select></td>
+      <td>${esc(USER_STATUS[u.status] || u.status)}</td>
       <td>${esc(new Date(u.createdAt).toLocaleString("zh-TW", { hour12: false }))}</td>
       <td><div class="row-actions">
         ${u.status !== "approved" ? `<button class="btn primary btn-sm" type="button" data-user="${esc(u.username)}" data-action="approve">核准</button>` : ""}
@@ -195,13 +204,78 @@ function subtitleCopy() {
   return "目前查看沒有觸發 AI 問答或轉人工流程的一般聊天";
 }
 
+function threadOwner(thread) {
+  return thread.claimedBy || thread.assignee || "";
+}
+
+function countyLabel(thread) {
+  if (thread.county) return thread.county;
+  return "公共區";
+}
+
+function ownerMatchesMe(thread) {
+  const owner = threadOwner(thread).replace(/（admin）|\(admin\)/g, "").replace(/\s/g, "");
+  if (!owner) return false;
+  const names = [state.routing?.specialist, state.user?.displayName, state.user?.username]
+    .map((value) => String(value || "").replace(/\s/g, ""))
+    .filter(Boolean);
+  return names.some((name) => owner === name || owner.includes(name) || name.includes(owner));
+}
+
+function threadInCurrentView(thread) {
+  const view = state.region || "all";
+  const county = thread.county || "";
+  const rosterCounties = new Set(state.roster.rosterCounties || []);
+  const publicArea = !county || !rosterCounties.has(county);
+  const owner = threadOwner(thread);
+  if (view === "all") return true;
+  if (view === "public") return publicArea;
+  if (view === "mine") {
+    if (ownerMatchesMe(thread)) return true;
+    if (!state.routing?.onRoster) return true;
+    if (publicArea) return false;
+    if (!(state.routing.counties || []).includes(county)) return false;
+    if (owner && !ownerMatchesMe(thread)) return false;
+    return true;
+  }
+  if (view.startsWith("specialist:")) {
+    const name = view.slice("specialist:".length);
+    const specialist = (state.roster.specialists || []).find((item) => item.name === name);
+    if (owner.replace(/\s/g, "").includes(name)) return true;
+    if (!specialist) return false;
+    if (publicArea) return false;
+    if (!specialist.counties.includes(county)) return false;
+    if (owner && !owner.replace(/\s/g, "").includes(name)) return false;
+    return true;
+  }
+  if (view.startsWith("county:")) return county === view.slice("county:".length);
+  return true;
+}
+
+function fillRegionSwitch() {
+  const select = $("region");
+  if (!select) return;
+  const current = state.region;
+  const specialists = state.roster.specialists || [];
+  const counties = state.roster.rosterCounties || [];
+  select.innerHTML = [
+    `<option value="mine">我的區域</option>`,
+    `<option value="public">公共區</option>`,
+    ...specialists.map((item) => `<option value="specialist:${esc(item.name)}">${esc(item.name)}</option>`),
+    ...counties.map((county) => `<option value="county:${esc(county)}">${esc(county)}</option>`),
+    `<option value="all">全部</option>`
+  ].join("");
+  select.value = [...select.options].some((option) => option.value === current) ? current : (state.routing.defaultView || "all");
+  state.region = select.value;
+}
+
 function visibleThreads() {
   const query = state.query.trim().toLowerCase();
   const list = state.threads.filter((thread) => {
     if (thread.status !== state.status) return false;
-    if (state.region !== "all" && thread.region !== state.region) return false;
+    if (!threadInCurrentView(thread)) return false;
     if (!query) return true;
-    return `${thread.displayName} ${thread.lastText} ${thread.audience}`.toLowerCase().includes(query);
+    return `${thread.displayName} ${thread.lastText} ${thread.audience} ${thread.county || ""} ${threadOwner(thread)}`.toLowerCase().includes(query);
   });
   list.sort((a, b) => {
     if (state.sort === "unread") return b.unread - a.unread || b.lastAt - a.lastAt;
@@ -257,7 +331,7 @@ function renderList() {
       <div class="message-item-top">
         <div>
           <div class="message-item-title">${esc(thread.displayName)}${thread.unread ? " · 未讀" : ""} ${levelBadge(thread.complaintLevel)}</div>
-          <span class="badge b-gray">${esc(thread.region || "未分區")}</span>
+          <span class="route-badges"><span class="badge b-gray">${esc(countyLabel(thread))}</span><span class="badge b-gray">${esc(threadOwner(thread) || "尚未接手")}</span></span>
         </div>
         <span class="badge ${look.badge}">${esc(look.label)}</span>
       </div>
@@ -293,8 +367,8 @@ function renderChat() {
     return;
   }
   const look = visual(thread);
-  $("chatTitle").innerHTML = `${esc(thread.displayName)}｜${esc(thread.region)} ${levelBadge(thread.complaintLevel)}`;
-  $("chatMeta").textContent = thread.assignee ? `負責人員：${thread.assignee}` : "公司回覆會從這裡送到官方帳號";
+  $("chatTitle").innerHTML = `${esc(thread.displayName)}｜${esc(countyLabel(thread))} ${levelBadge(thread.complaintLevel)}`;
+  $("chatMeta").textContent = threadOwner(thread) ? `負責人員：${threadOwner(thread)}` : "公司回覆會從這裡送到官方帳號";
   $("chatStatus").className = `badge ${look.badge}`;
   $("chatStatus").textContent = look.label;
   $("deleteThread").hidden = state.user?.role !== "admin";
@@ -411,6 +485,7 @@ function renderDetail(thread) {
     <div class="card">
       <div class="section-title"><h3>客戶與案件資訊</h3>${statusBadge(thread)}</div>
       <div class="detail-fields">
+        <label class="field">縣市<select data-meta="county" aria-label="縣市">${["公共區", ...(state.roster.counties || [])].map((item) => `<option value="${item === "公共區" ? "" : esc(item)}" ${(item === "公共區" ? !thread.county : item === thread.county) ? "selected" : ""}>${esc(item)}</option>`).join("")}</select></label>
         <label class="field">服務區域<select data-meta="region">${options(["未分區", "北區", "中區", "南區"], thread.region)}</select></label>
         <label class="field">身分<select data-meta="audience">${options(["未綁定", "房東", "房客", "新客戶"], thread.audience)}</select></label>
         <label class="field">資料範圍<select data-meta="scope">${options(["公司件", "業務件"], thread.scope)}</select></label>
@@ -559,6 +634,13 @@ async function refresh() {
     state.flags = data.flags || {};
     state.webhookUrl = data.webhookUrl || "";
     state.notificationUnread = Number(data.notificationUnread) || 0;
+    state.roster = data.roster || state.roster;
+    state.routing = data.routing || data.user?.routing || state.routing;
+    if (!state.viewReady) {
+      state.region = state.routing.defaultView || "all";
+      state.viewReady = true;
+    }
+    fillRegionSwitch();
     if (data.user) applyUser(data.user);
     renderCounts();
     renderNotificationBadge();
@@ -638,6 +720,7 @@ $("loginForm").addEventListener("submit", async (event) => {
     $("password").value = "";
     applyUser(data.user);
     showApp();
+    state.viewReady = false;
     await refresh();
     renderChat();
   } catch (error) {
@@ -679,6 +762,21 @@ $("registerForm").addEventListener("submit", async (event) => {
 });
 
 $("reloadUsers").addEventListener("click", () => loadUsers());
+$("usersTable").addEventListener("change", async (event) => {
+  const select = event.target.closest("select[data-roster-user]");
+  if (!select) return;
+  try {
+    await api(`/api/users/${encodeURIComponent(select.dataset.rosterUser)}/roster`, {
+      method: "POST",
+      body: JSON.stringify({ specialist: select.value })
+    });
+    toast(select.value ? `已指定 ${select.value}` : "已取消專員對應");
+    await loadUsers();
+  } catch (error) {
+    toast(error.message);
+  }
+});
+
 $("usersTable").addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-action]");
   if (!button) return;
@@ -1326,6 +1424,7 @@ $("settings").addEventListener("click", (event) => {
   state.token = "";
   localStorage.removeItem("csToken");
   state.user = null;
+  state.viewReady = false;
   showAuthTab("login");
   closeDialog("settings");
   showLogin();
