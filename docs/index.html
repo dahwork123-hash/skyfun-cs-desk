@@ -225,10 +225,15 @@
               </div>
               <div class="messages" id="messages" tabindex="0" role="region" aria-label="對話內容"></div>
               <form class="chat-input" id="composer">
-                <textarea id="draft" rows="2" placeholder="尚未選擇對話" aria-label="回覆內容" disabled></textarea>
-                <button class="btn primary" id="send" type="submit" disabled>送出</button>
+                <div class="composer-attach" id="attachPreview" hidden></div>
+                <div class="composer-row">
+                  <input id="attachFile" type="file" hidden>
+                  <button class="btn ghost attach-btn" id="attachBtn" type="button" disabled aria-label="附加檔案">附加</button>
+                  <textarea id="draft" rows="2" placeholder="尚未選擇對話" aria-label="回覆內容" disabled></textarea>
+                  <button class="btn primary" id="send" type="submit" disabled>送出</button>
+                </div>
               </form>
-              <div class="composer-hint">Enter 送出，Shift+Enter 換行</div>
+              <div class="composer-hint">Enter 送出，Shift+Enter 換行。可附加圖片、影片或檔案，也可拖曳或貼上。</div>
             </section>
             <aside class="side-detail" id="detail" aria-label="案件資訊"></aside>
           </div>

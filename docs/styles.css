@@ -341,9 +341,22 @@ button:active { transform: scale(.96); }
 .system-line { align-self: center; font-size: 12px; color: var(--muted); background: #eeece5; padding: 4px 10px; border-radius: 99px; }
 .suggestion { margin: 0 14px 14px; padding: 14px; border-radius: 12px; background: #f4eedc; border-left: 3px solid #e0ac2d; }
 .suggestion p { margin: 8px 0 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-input { display: flex; gap: 10px; padding: 14px; border-top: 1px solid var(--line); align-items: flex-end; flex: 0 0 auto; background: rgba(250, 248, 241, .98); }
+.chat-input { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-top: 1px solid var(--line); flex: 0 0 auto; background: rgba(250, 248, 241, .98); }
+.chat-input.is-drop { outline: 2px dashed #eaae2d; outline-offset: -6px; background: #fff8e6; }
+.composer-row { display: flex; gap: 10px; align-items: flex-end; }
 .chat-input textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: #fff; min-height: 46px; }
+.attach-btn { flex: 0 0 auto; min-width: 64px; }
+.composer-attach { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.composer-attach img, .composer-attach video { width: 64px; height: 64px; object-fit: cover; border-radius: 10px; background: #efeae0; }
+.composer-attach-meta { min-width: 0; flex: 1; }
+.composer-attach-meta b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-attach-meta span { color: var(--muted); font-size: 12px; }
 .composer-hint { padding: 0 14px 12px; color: var(--muted); font-size: 12px; flex: 0 0 auto; background: rgba(250, 248, 241, .98); }
+.bubble:has(.bubble-video), .bubble:has(.bubble-file) { width: fit-content; padding: 8px; }
+.bubble-video { display: block; width: min(280px, 70vw); max-height: 320px; border-radius: 10px; background: #1f1f1c; }
+.bubble-file { display: flex; flex-direction: column; gap: 6px; min-width: 180px; }
+.bubble-file a { color: inherit; font-weight: 800; }
+.bubble-caption { margin-top: 6px; white-space: pre-wrap; }
 
 .side-detail { overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; }
 .side-detail .card { padding: 16px; }
@@ -703,4 +716,7 @@ body.desk-messages .split {
 }
 @media (max-width: 780px) {
   body.desk-messages .content { padding: 12px 12px 10px; }
+  .composer-row { flex-wrap: wrap; }
+  .chat-input textarea { min-width: 0; flex: 1 1 160px; }
+  .attach-btn, .chat-input .btn.primary { flex: 0 0 auto; }
 }
