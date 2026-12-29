@@ -21,6 +21,8 @@ export default {
       }
       const callback = callbackAuth(request, env);
       if (callback.ok) {
+        const countyBound = await bindThreadCounty(request, env, url);
+        if (countyBound) return countyBound;
         const internal = await internalRepairApi(request, env, url);
         if (internal) return internal;
       }
@@ -48,13 +50,17 @@ export default {
         if (request.method === "GET" && url.pathname === "/api/users") {
           return json({ users: await desk(env).listUsers() }, 200, request);
         }
-        const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(approve|disable|delete))?$/);
+        const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(approve|disable|delete|roster))?$/);
         if (userMatch && request.method === "POST") {
           const username = decodeURIComponent(userMatch[1]);
           const action = userMatch[2] || (await readJson(request)).action;
           if (action === "approve") return json(await desk(env).setUserStatus(username, "approved"), 200, request);
           if (action === "disable") return json(await desk(env).setUserStatus(username, "disabled"), 200, request);
           if (action === "delete") return json(await desk(env).deleteUser(username), 200, request);
+          if (action === "roster") {
+            const body = await readJson(request);
+            return json(await desk(env).setStaffSpecialist(username, body.specialist ?? body.region ?? ""), 200, request);
+          }
           return json({ error: "不支援的帳號操作" }, 400, request);
         }
         return json({ error: "找不到這個功能" }, 404, request);
@@ -139,11 +145,18 @@ export default {
       }
 
       if (request.method === "GET" && url.pathname === "/api/bootstrap") {
-        const data = await desk(env).bootstrap(url.searchParams.get("scope") || "公司件");
+        const data = await desk(env).bootstrap(
+          url.searchParams.get("scope") || "公司件",
+          me,
+          url.searchParams.get("view") || ""
+        );
         data.webhookUrl = `${url.origin}/line/webhook`;
         data.user = me;
         data.notificationUnread = await desk(env).notificationUnread(me.username);
         return json(data, 200, request);
+      }
+      if (request.method === "GET" && url.pathname === "/api/roster") {
+        return json(await desk(env).rosterInfo(me), 200, request);
       }
       if (request.method === "GET" && url.pathname === "/api/health") {
         return json({ ...await desk(env).flags(), webhookUrl: `${url.origin}/line/webhook` }, 200, request);
@@ -188,6 +201,7 @@ export default {
         if (request.method === "POST" && action === "release") return json(await desk(env).release(id), 200, request);
         if (request.method === "POST" && action === "normal") return json(await desk(env).markNormal(id), 200, request);
         if (request.method === "POST" && action === "meta") return json(await desk(env).updateMeta(id, body), 200, request);
+        if (request.method === "POST" && action === "county") return json(await desk(env).setThreadCounty(id, body), 200, request);
         if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "complaint") return json(await desk(env).setThreadComplaint(id, body, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "repair") return json(await desk(env).createRepairFromCaller(id, body, "staff", actorName(me, body.by || body.assignee)), 200, request);
@@ -308,6 +322,13 @@ function callbackAuth(request, env) {
   if (!token) return { configured, attempted: false, ok: false };
   if (!configured) return { configured, attempted: true, ok: false };
   return { configured, attempted: true, ok: safeEqual(token, env.GROK_CALLBACK_SECRET) };
+}
+
+async function bindThreadCounty(request, env, url) {
+  const countyMatch = url.pathname.match(/^\/api\/threads\/([^/]+)\/county$/);
+  if (!countyMatch || request.method !== "POST") return null;
+  const body = await readJson(request);
+  return json(await desk(env).setThreadCounty(decodeURIComponent(countyMatch[1]), body), 200, request);
 }
 
 async function internalRepairApi(request, env, url) {
