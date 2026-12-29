@@ -997,6 +997,13 @@ function renderAttachPreview() {
       ? `<video src="${esc(item.previewUrl)}" muted playsinline></video>`
       : `<div class="logo">檔</div>`;
   box.innerHTML = `${media}<div class="composer-attach-meta"><b>${esc(item.filename)}</b><span>${esc(item.kind === "image" ? "圖片" : item.kind === "video" ? "影片" : "檔案")} · ${esc(formatBytes(item.size))}</span></div><button class="btn ghost btn-sm" id="clearAttach" type="button">移除</button>`;
+  const messages = $("messages");
+  if (messages) {
+    const stick = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 140;
+    requestAnimationFrame(() => {
+      if (stick) messages.scrollTop = messages.scrollHeight;
+    });
+  }
 }
 
 function clearAttachment() {
