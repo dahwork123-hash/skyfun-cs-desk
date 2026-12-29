@@ -1,4 +1,18 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  CHUNK_BYTES,
+  PENDING_TTL_MS,
+  PUBLIC_TTL_MS,
+  OUTBOUND_LIMITS,
+  buildLineMessages,
+  cleanOutboundFilename,
+  lastTextForAttachment,
+  normalizeOutboundType,
+  outboundKind,
+  publicMediaPath,
+  randomToken,
+  sizeLimitMessage
+} from "./outbound.js";
 
 const HANDOFF = /轉人工|找客服|真人客服|客服人員|我要客訴|我要投訴/;
 const REGIONS = ["未分區", "北區", "中區", "南區"];
@@ -78,6 +92,33 @@ export class Desk extends DurableObject {
       if (!messageCols.includes("kind")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'");
       if (!messageCols.includes("media_id")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN media_id TEXT NOT NULL DEFAULT ''");
       if (!messageCols.includes("line_message_id")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN line_message_id TEXT NOT NULL DEFAULT ''");
+      if (!messageCols.includes("filename")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN filename TEXT NOT NULL DEFAULT ''");
+      if (!messageCols.includes("byte_length")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN byte_length INTEGER NOT NULL DEFAULT 0");
+      if (!messageCols.includes("public_token")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN public_token TEXT NOT NULL DEFAULT ''");
+      if (!messageCols.includes("preview_token")) this.ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN preview_token TEXT NOT NULL DEFAULT ''");
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS outbound_files (
+        id TEXT PRIMARY KEY,
+        token TEXT NOT NULL UNIQUE,
+        thread_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        byte_length INTEGER NOT NULL,
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        preview_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'uploading',
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )`);
+      this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS outbound_files_token ON outbound_files(token)`);
+      this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS outbound_files_thread ON outbound_files(thread_id)`);
+      this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS outbound_files_expires ON outbound_files(expires_at)`);
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS outbound_chunks (
+        file_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        bytes BLOB NOT NULL,
+        PRIMARY KEY (file_id, seq)
+      )`);
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS media (
         id TEXT PRIMARY KEY,
         thread_id TEXT NOT NULL,
@@ -337,7 +378,7 @@ export class Desk extends DurableObject {
     const thread = this.thread(id);
     await this.recoverMissingImages(id);
     const messages = rows(this.ctx.storage.sql.exec(
-      "SELECT id, role, sender, text, at, kind, media_id, line_message_id FROM messages WHERE thread_id = ? ORDER BY at ASC, id ASC",
+      "SELECT id, role, sender, text, at, kind, media_id, line_message_id, filename, byte_length, public_token, preview_token FROM messages WHERE thread_id = ? ORDER BY at ASC, id ASC",
       id
     )).map(publicMessage);
     const complaints = rows(this.ctx.storage.sql.exec(
@@ -374,21 +415,43 @@ export class Desk extends DurableObject {
     return { ok: true };
   }
 
-  async reply(id, text, assignee) {
+  async reply(id, text, assignee, extra = {}) {
     const body = cleanText(text);
-    if (!body) throw Object.assign(new Error("請輸入回覆內容"), { status: 400 });
+    const attachmentId = String(extra.attachmentId || extra.attachment_id || "").trim();
+    if (!body && !attachmentId) throw Object.assign(new Error("請輸入回覆內容或選擇要傳送的檔案"), { status: 400 });
     const thread = this.thread(id);
     const name = cleanLabel(assignee) || "客服";
     const now = Date.now();
+    const attachment = attachmentId ? this.readyAttachment(id, attachmentId) : null;
+    const origin = String(extra.origin || "").replace(/\/$/, "");
+    if (attachment && !origin) throw Object.assign(new Error("無法產生檔案下載網址"), { status: 500 });
     this.ctx.storage.sql.exec(
       "UPDATE threads SET status = 'human', accepted = 1, ai_enabled = 0, ai_deadline = NULL, assignee = ?, suggested_reply = '', updated_at = ? WHERE id = ?",
       name,
       now,
       id
     );
-    const sent = await this.sendLine(thread, body);
-    this.addMessage(id, "agent", name, body, now);
-    this.touch(id, body, "agent", now);
+    const messages = attachment
+      ? buildLineMessages({ text: body, attachment: this.attachmentForLine(attachment), origin })
+      : [{ type: "text", text: body.slice(0, 4900) }];
+    const sent = await this.sendLineMessages(thread, messages);
+    let stamp = now;
+    if (body) {
+      this.addMessage(id, "agent", name, body, stamp);
+      stamp += 1;
+    }
+    if (attachment) {
+      this.addMessage(id, "agent", name, attachment.textLabel, stamp, {
+        kind: attachment.kind,
+        mediaId: attachment.id,
+        filename: attachment.filename,
+        byteLength: attachment.byteLength,
+        publicToken: attachment.token,
+        previewToken: attachment.previewToken
+      });
+      this.markAttachmentSent(attachment.id, now);
+    }
+    this.touch(id, attachment ? lastTextForAttachment(attachment.kind, attachment.filename, body) : body, "agent", stamp);
     this.armHumanIdle(id, now, true);
     await this.scheduleAlarm();
     return { ok: true, mode: sent.mode };
@@ -735,6 +798,7 @@ export class Desk extends DurableObject {
       this.armHumanIdle(row.id, now, true);
     }
     this.releaseIdleHumans(now);
+    this.purgeExpiredOutbound(now);
     await this.scheduleAlarm();
   }
 
@@ -1118,16 +1182,21 @@ export class Desk extends DurableObject {
   }
 
   async sendLine(thread, text) {
+    return this.sendLineMessages(thread, [{ type: "text", text: text.slice(0, 4900) }]);
+  }
+
+  async sendLineMessages(thread, messages) {
     if (this.env.DEMO_MODE === "1" && !this.env.LINE_CHANNEL_ACCESS_TOKEN) return { mode: "demo" };
     if (!this.env.LINE_CHANNEL_ACCESS_TOKEN) {
       throw Object.assign(new Error("尚未設定 LINE Channel access token，官方帳號沒有收到這則回覆"), { status: 503 });
     }
-    const message = { type: "text", text: text.slice(0, 4900) };
+    const payload = (messages || []).slice(0, 5);
+    if (!payload.length) throw Object.assign(new Error("沒有可送出的訊息"), { status: 400 });
     const tokenFresh = thread.reply_token && thread.reply_token_at && Date.now() - thread.reply_token_at < 45000;
     if (tokenFresh) {
       const replied = await linePost(this.env, "https://api.line.me/v2/bot/message/reply", {
         replyToken: thread.reply_token,
-        messages: [message]
+        messages: payload
       });
       if (replied.ok) {
         this.ctx.storage.sql.exec("UPDATE threads SET reply_token = NULL, reply_token_at = NULL WHERE id = ?", thread.id);
@@ -1136,7 +1205,7 @@ export class Desk extends DurableObject {
     }
     const pushed = await linePost(this.env, "https://api.line.me/v2/bot/message/push", {
       to: thread.id,
-      messages: [message]
+      messages: payload
     });
     if (!pushed.ok) throw Object.assign(new Error(pushed.error || "官方帳號拒絕送出"), { status: 502 });
     this.ctx.storage.sql.exec("UPDATE threads SET reply_token = NULL, reply_token_at = NULL WHERE id = ?", thread.id);
@@ -1171,7 +1240,7 @@ export class Desk extends DurableObject {
 
   addMessage(threadId, role, sender, text, at, extra = {}) {
     this.ctx.storage.sql.exec(
-      "INSERT INTO messages (id, thread_id, role, sender, text, at, kind, media_id, line_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO messages (id, thread_id, role, sender, text, at, kind, media_id, line_message_id, filename, byte_length, public_token, preview_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       crypto.randomUUID(),
       threadId,
       role,
@@ -1180,7 +1249,11 @@ export class Desk extends DurableObject {
       at,
       extra.kind || "text",
       extra.mediaId || "",
-      extra.lineMessageId || ""
+      extra.lineMessageId || "",
+      extra.filename || "",
+      Number(extra.byteLength) || 0,
+      extra.publicToken || "",
+      extra.previewToken || ""
     );
   }
 
@@ -1258,7 +1331,8 @@ export class Desk extends DurableObject {
         "SELECT MIN(human_deadline) AS t FROM threads WHERE status = 'human' AND human_deadline IS NOT NULL"
       ))[0]
       : null;
-    const times = [ai?.t, human?.t].map(Number).filter((t) => Number.isFinite(t) && t > 0);
+    const outbound = rows(this.ctx.storage.sql.exec("SELECT MIN(expires_at) AS t FROM outbound_files"))[0];
+    const times = [ai?.t, human?.t, outbound?.t].map(Number).filter((t) => Number.isFinite(t) && t > 0);
     if (times.length) await this.ctx.storage.setAlarm(Math.min(...times));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -1708,6 +1782,247 @@ export class Desk extends DurableObject {
     return publicAttachment(rows(this.ctx.storage.sql.exec("SELECT * FROM repair_attachments WHERE id = ?", id))[0]);
   }
 
+  startOutboundUpload(threadId, payload = {}) {
+    this.thread(threadId);
+    const filename = cleanOutboundFilename(payload.filename);
+    const kindHint = String(payload.kind || "").trim();
+    const kind = ["image", "video", "file", "preview"].includes(kindHint)
+      ? kindHint
+      : outboundKind(payload.contentType, filename);
+    const byteLength = Number(payload.byteLength ?? payload.size) || 0;
+    if (byteLength <= 0) throw Object.assign(new Error("請選擇要傳送的檔案"), { status: 400 });
+    const limit = OUTBOUND_LIMITS[kind] || OUTBOUND_LIMITS.file;
+    if (byteLength > limit) throw Object.assign(new Error(sizeLimitMessage(kind)), { status: 400 });
+    const contentType = String(payload.contentType || "").split(";")[0].trim().toLowerCase();
+    if ((kind === "image" || kind === "preview") && contentType && !["image/jpeg", "image/png", "image/jpg"].includes(contentType) && !contentType.startsWith("image/")) {
+      throw Object.assign(new Error("圖片請使用 JPEG 或 PNG"), { status: 400 });
+    }
+    if (kind === "video" && contentType && contentType !== "video/mp4" && contentType !== "application/mp4") {
+      throw Object.assign(new Error("影片請使用 MP4 格式"), { status: 400 });
+    }
+    const now = Date.now();
+    const id = crypto.randomUUID();
+    const token = randomToken();
+    const chunkCount = Math.ceil(byteLength / CHUNK_BYTES);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO outbound_files (
+        id, token, thread_id, filename, content_type, kind, byte_length, chunk_count, preview_id, status, expires_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 'uploading', ?, ?)`,
+      id,
+      token,
+      threadId,
+      filename,
+      contentType || (kind === "video" ? "video/mp4" : kind === "file" ? "application/octet-stream" : "image/jpeg"),
+      kind,
+      byteLength,
+      chunkCount,
+      now + PENDING_TTL_MS,
+      now
+    );
+    return {
+      ok: true,
+      id,
+      token,
+      kind,
+      filename,
+      byteLength,
+      chunkSize: CHUNK_BYTES,
+      chunkCount
+    };
+  }
+
+  putOutboundChunk(fileId, seq, bytes) {
+    const file = this.outboundFile(fileId);
+    if (file.status !== "uploading") throw Object.assign(new Error("這個檔案已經上傳完成"), { status: 400 });
+    const index = Number(seq);
+    if (!Number.isInteger(index) || index < 0 || index >= file.chunk_count) {
+      throw Object.assign(new Error("檔案分段編號不正確"), { status: 400 });
+    }
+    const chunk = asBytes(bytes);
+    if (!chunk.byteLength) throw Object.assign(new Error("檔案分段是空的"), { status: 400 });
+    if (chunk.byteLength > CHUNK_BYTES) throw Object.assign(new Error("檔案分段超過大小限制"), { status: 400 });
+    const last = index === file.chunk_count - 1;
+    const expected = last ? file.byte_length - index * CHUNK_BYTES : CHUNK_BYTES;
+    if (chunk.byteLength !== expected) throw Object.assign(new Error("檔案分段大小不正確"), { status: 400 });
+    this.ctx.storage.sql.exec(
+      "INSERT INTO outbound_chunks (file_id, seq, bytes) VALUES (?, ?, ?) ON CONFLICT(file_id, seq) DO UPDATE SET bytes = excluded.bytes",
+      file.id,
+      index,
+      chunk
+    );
+    return { ok: true, seq: index };
+  }
+
+  completeOutboundUpload(fileId, payload = {}) {
+    const file = this.outboundFile(fileId);
+    if (file.status === "ready" || file.status === "sent") return this.publicOutbound(file);
+    const stored = rows(this.ctx.storage.sql.exec(
+      "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(bytes)), 0) AS total FROM outbound_chunks WHERE file_id = ?",
+      file.id
+    ))[0];
+    if (Number(stored?.n) !== file.chunk_count || Number(stored?.total) !== file.byte_length) {
+      throw Object.assign(new Error("檔案尚未上傳完成"), { status: 400 });
+    }
+    const first = this.readOutboundChunk(file.id, 0);
+    const kind = file.kind;
+    const contentType = normalizeOutboundType(kind === "preview" ? "preview" : kind, file.content_type, first);
+    if ((kind === "image" || kind === "preview") && !contentType) {
+      throw Object.assign(new Error("圖片請使用 JPEG 或 PNG"), { status: 400 });
+    }
+    if (kind === "video" && contentType !== "video/mp4") {
+      throw Object.assign(new Error("影片請使用 MP4 格式"), { status: 400 });
+    }
+    let previewId = String(payload.previewId || payload.preview_id || "").trim();
+    if (kind === "image" || kind === "video") {
+      if (!previewId && kind === "image" && file.byte_length <= OUTBOUND_LIMITS.preview && (contentType === "image/jpeg" || contentType === "image/png")) {
+        previewId = file.id;
+      }
+      if (!previewId) throw Object.assign(new Error(kind === "video" ? "請提供影片預覽圖" : "請提供圖片預覽圖"), { status: 400 });
+      if (previewId !== file.id) {
+        const preview = this.outboundFile(previewId);
+        if (preview.thread_id !== file.thread_id) throw Object.assign(new Error("預覽圖不屬於這則對話"), { status: 400 });
+        if (preview.kind !== "preview" && preview.kind !== "image") throw Object.assign(new Error("預覽圖格式不正確"), { status: 400 });
+        if (preview.status === "uploading") this.completeOutboundUpload(preview.id, {});
+        const readyPreview = this.outboundFile(previewId);
+        if (readyPreview.byte_length > OUTBOUND_LIMITS.preview) throw Object.assign(new Error(sizeLimitMessage("preview")), { status: 400 });
+        const previewType = normalizeOutboundType("preview", readyPreview.content_type, this.readOutboundChunk(readyPreview.id, 0));
+        if (!previewType) throw Object.assign(new Error("預覽圖請使用 JPEG 或 PNG"), { status: 400 });
+      }
+    }
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      "UPDATE outbound_files SET status = 'ready', content_type = ?, preview_id = ?, expires_at = ? WHERE id = ?",
+      contentType || file.content_type,
+      previewId,
+      now + PENDING_TTL_MS,
+      file.id
+    );
+    return this.publicOutbound(this.outboundFile(file.id));
+  }
+
+  deleteOutboundUpload(fileId) {
+    const file = rows(this.ctx.storage.sql.exec("SELECT * FROM outbound_files WHERE id = ?", String(fileId || "")))[0];
+    if (!file) return { ok: true };
+    if (file.status === "sent") throw Object.assign(new Error("已送出的檔案不能從這裡刪除"), { status: 400 });
+    this.deleteOutboundFile(file.id);
+    if (file.preview_id && file.preview_id !== file.id) this.deleteOutboundFile(file.preview_id);
+    return { ok: true };
+  }
+
+  getPublicMedia(token) {
+    const file = rows(this.ctx.storage.sql.exec("SELECT * FROM outbound_files WHERE token = ?", String(token || "")))[0];
+    if (!file || file.status === "uploading") return null;
+    if (file.expires_at <= Date.now()) {
+      this.deleteOutboundFile(file.id);
+      return null;
+    }
+    return {
+      id: file.id,
+      token: file.token,
+      filename: file.filename,
+      contentType: file.content_type,
+      kind: file.kind,
+      byteLength: file.byte_length,
+      chunkCount: file.chunk_count
+    };
+  }
+
+  readPublicChunk(token, seq) {
+    const meta = this.getPublicMedia(token);
+    if (!meta) return null;
+    const index = Number(seq);
+    if (!Number.isInteger(index) || index < 0 || index >= meta.chunkCount) return null;
+    return this.readOutboundChunk(meta.id, index);
+  }
+
+  readyAttachment(threadId, attachmentId) {
+    const file = this.outboundFile(attachmentId);
+    if (file.thread_id !== threadId) throw Object.assign(new Error("這個檔案不屬於這則對話"), { status: 400 });
+    if (file.status !== "ready" && file.status !== "sent") throw Object.assign(new Error("檔案尚未上傳完成"), { status: 400 });
+    if (file.kind === "preview") throw Object.assign(new Error("不能單獨傳送預覽圖"), { status: 400 });
+    if (file.expires_at <= Date.now()) throw Object.assign(new Error("這個檔案已過期，請重新選擇"), { status: 400 });
+    const preview = file.preview_id ? rows(this.ctx.storage.sql.exec("SELECT * FROM outbound_files WHERE id = ?", file.preview_id))[0] : null;
+    if ((file.kind === "image" || file.kind === "video") && !preview) {
+      throw Object.assign(new Error("缺少預覽圖，請重新上傳"), { status: 400 });
+    }
+    return {
+      id: file.id,
+      token: file.token,
+      filename: file.filename,
+      contentType: file.content_type,
+      kind: file.kind,
+      byteLength: file.byte_length,
+      previewToken: preview?.token || "",
+      previewFilename: preview?.filename || "preview.jpg",
+      textLabel: file.kind === "image" ? "[圖片]" : file.kind === "video" ? "[影片]" : `[檔案] ${file.filename}`
+    };
+  }
+
+  attachmentForLine(attachment) {
+    return {
+      kind: attachment.kind,
+      token: attachment.token,
+      filename: attachment.filename,
+      previewToken: attachment.previewToken,
+      previewFilename: attachment.previewFilename
+    };
+  }
+
+  markAttachmentSent(fileId, now) {
+    const file = this.outboundFile(fileId);
+    const expires = now + PUBLIC_TTL_MS;
+    this.ctx.storage.sql.exec("UPDATE outbound_files SET status = 'sent', expires_at = ? WHERE id = ?", expires, file.id);
+    if (file.preview_id) {
+      this.ctx.storage.sql.exec("UPDATE outbound_files SET status = 'sent', expires_at = ? WHERE id = ?", expires, file.preview_id);
+    }
+  }
+
+  outboundFile(id) {
+    const file = rows(this.ctx.storage.sql.exec("SELECT * FROM outbound_files WHERE id = ?", String(id || "")))[0];
+    if (!file) throw Object.assign(new Error("找不到這個檔案"), { status: 404 });
+    return file;
+  }
+
+  readOutboundChunk(fileId, seq) {
+    const row = rows(this.ctx.storage.sql.exec(
+      "SELECT bytes FROM outbound_chunks WHERE file_id = ? AND seq = ?",
+      fileId,
+      seq
+    ))[0];
+    return row ? asBytes(row.bytes) : new Uint8Array();
+  }
+
+  publicOutbound(file) {
+    const preview = file.preview_id ? rows(this.ctx.storage.sql.exec("SELECT token, filename FROM outbound_files WHERE id = ?", file.preview_id))[0] : null;
+    return {
+      ok: true,
+      id: file.id,
+      token: file.token,
+      kind: file.kind,
+      filename: file.filename,
+      contentType: file.content_type,
+      byteLength: file.byte_length,
+      previewId: file.preview_id || "",
+      publicPath: publicMediaPath(file.token, file.filename),
+      previewPath: preview ? publicMediaPath(preview.token, preview.filename) : ""
+    };
+  }
+
+  purgeExpiredOutbound(now) {
+    const expired = rows(this.ctx.storage.sql.exec("SELECT id FROM outbound_files WHERE expires_at <= ?", now));
+    for (const row of expired) this.deleteOutboundFile(row.id);
+  }
+
+  deleteOutboundForThread(threadId) {
+    const files = rows(this.ctx.storage.sql.exec("SELECT id FROM outbound_files WHERE thread_id = ?", threadId));
+    for (const row of files) this.deleteOutboundFile(row.id);
+  }
+
+  deleteOutboundFile(fileId) {
+    this.ctx.storage.sql.exec("DELETE FROM outbound_chunks WHERE file_id = ?", fileId);
+    this.ctx.storage.sql.exec("DELETE FROM outbound_files WHERE id = ?", fileId);
+  }
+
   // Admin deletes a whole case: thread, messages and complaints. Queue position and AI timer
   // live on the thread row, so they go with it. A later message from the same LINE user
   // creates a fresh thread through the normal ingest path.
@@ -1725,6 +2040,7 @@ export class Desk extends DurableObject {
     sql.exec("DELETE FROM repairs WHERE thread_id = ?", id);
     sql.exec("DELETE FROM messages WHERE thread_id = ?", id);
     sql.exec("DELETE FROM media WHERE thread_id = ?", id);
+    this.deleteOutboundForThread(id);
     sql.exec("DELETE FROM complaints WHERE thread_id = ?", id);
     sql.exec("DELETE FROM threads WHERE id = ?", id);
     await this.scheduleAlarm();
@@ -1763,14 +2079,22 @@ function messageLabel(message) {
 }
 
 function publicMessage(row) {
+  const kind = row.kind || (row.media_id ? "image" : "text");
+  const keepRaw = kind === "image" || kind === "video" || kind === "file";
   return {
     id: row.id,
     role: row.role,
     sender: row.sender,
-    text: row.kind === "image" ? row.text : cleanText(row.text),
+    text: keepRaw ? row.text : cleanText(row.text),
     at: row.at,
-    kind: row.kind || (row.media_id ? "image" : "text"),
-    mediaId: row.media_id || ""
+    kind,
+    mediaId: row.media_id || "",
+    filename: row.filename || "",
+    byteLength: Number(row.byte_length) || 0,
+    publicToken: row.public_token || "",
+    previewToken: row.preview_token || "",
+    publicPath: row.public_token ? publicMediaPath(row.public_token, row.filename || "file") : "",
+    previewPath: row.preview_token ? publicMediaPath(row.preview_token, "preview.jpg") : ""
   };
 }
 
