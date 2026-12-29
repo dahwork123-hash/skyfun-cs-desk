@@ -13,6 +13,15 @@ import {
   randomToken,
   sizeLimitMessage
 } from "./outbound.js";
+import {
+  countiesForSpecialist,
+  filterThreadsForView,
+  isRosterCounty,
+  parseCounty,
+  publicRoster,
+  resolveStaffRegion,
+  specialistByName
+} from "./roster.js";
 
 const HANDOFF = /轉人工|找客服|真人客服|客服人員|我要客訴|我要投訴/;
 const REGIONS = ["未分區", "北區", "中區", "南區"];
@@ -202,6 +211,13 @@ export class Desk extends DurableObject {
       const threadCols = this.ctx.storage.sql.exec("PRAGMA table_info(threads)").toArray().map((c) => c.name);
       if (!threadCols.includes("followup_wake_at")) this.ctx.storage.sql.exec("ALTER TABLE threads ADD COLUMN followup_wake_at INTEGER");
       if (!threadCols.includes("human_deadline")) this.ctx.storage.sql.exec("ALTER TABLE threads ADD COLUMN human_deadline INTEGER");
+      if (!threadCols.includes("county")) this.ctx.storage.sql.exec("ALTER TABLE threads ADD COLUMN county TEXT NOT NULL DEFAULT ''");
+      if (!threadCols.includes("claimed_by")) this.ctx.storage.sql.exec("ALTER TABLE threads ADD COLUMN claimed_by TEXT NOT NULL DEFAULT ''");
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS staff_roster (
+        username TEXT PRIMARY KEY,
+        specialist TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      )`);
       // Threads already in human handling get a fresh 30-minute window from this start,
       // so a deploy does not immediately dump the whole queue back to AI.
       this.ctx.storage.sql.exec(
@@ -259,13 +275,51 @@ export class Desk extends DurableObject {
   listUsers() {
     return rows(this.ctx.storage.sql.exec(
       "SELECT username, display_name, status, created_at, updated_at FROM users ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, created_at DESC"
-    )).map((u) => ({
-      username: u.username,
-      displayName: u.display_name || "",
-      status: u.status,
-      createdAt: u.created_at,
-      updatedAt: u.updated_at
-    }));
+    )).map((u) => {
+      const routing = this.routingFor({ username: u.username, displayName: u.display_name || "", role: "user" });
+      return {
+        username: u.username,
+        displayName: u.display_name || "",
+        status: u.status,
+        specialist: routing.assignedSpecialist || "",
+        resolvedSpecialist: routing.specialist || "",
+        counties: routing.counties,
+        createdAt: u.created_at,
+        updatedAt: u.updated_at
+      };
+    });
+  }
+
+  setStaffSpecialist(username, specialist) {
+    const name = String(username || "").trim();
+    const user = rows(this.ctx.storage.sql.exec("SELECT username FROM users WHERE username = ?", name))[0];
+    if (!user) throw Object.assign(new Error("找不到這個帳號"), { status: 404 });
+    const chosen = String(specialist || "").trim();
+    if (chosen && !specialistByName(chosen)) {
+      throw Object.assign(new Error("名冊上沒有這位專員"), { status: 400 });
+    }
+    this.ctx.storage.sql.exec(
+      "INSERT INTO staff_roster (username, specialist, updated_at) VALUES (?, ?, ?) ON CONFLICT(username) DO UPDATE SET specialist = excluded.specialist, updated_at = excluded.updated_at",
+      name,
+      chosen,
+      Date.now()
+    );
+    return { ok: true, username: name, specialist: chosen, counties: countiesForSpecialist(chosen) };
+  }
+
+  assignedSpecialist(username) {
+    const row = rows(this.ctx.storage.sql.exec("SELECT specialist FROM staff_roster WHERE username = ?", String(username || "")))[0];
+    return row?.specialist || "";
+  }
+
+  routingFor(user) {
+    const assigned = user?.role === "admin" ? "" : this.assignedSpecialist(user?.username);
+    const resolved = resolveStaffRegion(user, assigned);
+    return { ...resolved, assignedSpecialist: assigned };
+  }
+
+  rosterInfo(user) {
+    return { roster: publicRoster(), routing: this.routingFor(user) };
   }
 
   setUserStatus(username, status) {
@@ -283,6 +337,7 @@ export class Desk extends DurableObject {
     const user = rows(this.ctx.storage.sql.exec("SELECT username FROM users WHERE username = ?", name))[0];
     if (!user) throw Object.assign(new Error("找不到這個帳號"), { status: 404 });
     this.ctx.storage.sql.exec("DELETE FROM sessions WHERE username = ?", name);
+    this.ctx.storage.sql.exec("DELETE FROM staff_roster WHERE username = ?", name);
     this.ctx.storage.sql.exec("DELETE FROM users WHERE username = ?", name);
     return { ok: true, username: name };
   }
@@ -344,13 +399,17 @@ export class Desk extends DurableObject {
       this.ctx.storage.sql.exec("DELETE FROM sessions WHERE token = ?", token);
       return null;
     }
-    if (row.role === "admin") return { username: row.username, role: "admin", displayName: "管理員" };
+    if (row.role === "admin") {
+      const admin = { username: row.username, role: "admin", displayName: "管理員" };
+      return { ...admin, routing: this.routingFor(admin) };
+    }
     const user = rows(this.ctx.storage.sql.exec("SELECT display_name, status FROM users WHERE username = ?", row.username))[0];
     if (!user || user.status !== "approved") {
       this.ctx.storage.sql.exec("DELETE FROM sessions WHERE token = ?", token);
       return null;
     }
-    return { username: row.username, role: "user", displayName: user.display_name || row.username };
+    const sessionUser = { username: row.username, role: "user", displayName: user.display_name || row.username };
+    return { ...sessionUser, routing: this.routingFor(sessionUser) };
   }
 
   logout(token) {
@@ -358,20 +417,44 @@ export class Desk extends DurableObject {
     return { ok: true };
   }
 
-  bootstrap(scope) {
+  bootstrap(scope, user = null, view = "") {
     const chosen = SCOPES.includes(scope) ? scope : "公司件";
     const levels = this.openComplaintLevels();
+    const routing = user ? this.routingFor(user) : resolveStaffRegion(null);
     const threads = rows(this.ctx.storage.sql.exec(
       "SELECT * FROM threads WHERE scope = ? ORDER BY last_at DESC LIMIT 300",
       chosen
     )).map((thread) => ({ ...publicThread(thread), complaintLevel: levels[thread.id] || "" }));
+    const chosenView = view || routing.defaultView || "all";
+    const visible = filterThreadsForView(threads, chosenView, routing, user);
     const counts = { human: 0, ai: 0, normal: 0 };
     for (const thread of threads) counts[thread.status] = (counts[thread.status] || 0) + 1;
     const unread = { 公司件: 0, 業務件: 0 };
     for (const row of rows(this.ctx.storage.sql.exec("SELECT scope, SUM(unread) AS unread FROM threads GROUP BY scope"))) {
       unread[row.scope] = Number(row.unread) || 0;
     }
-    return { scope: chosen, threads, counts, unread, flags: this.flags() };
+    return {
+      scope: chosen,
+      threads,
+      visibleIds: visible.map((thread) => thread.id),
+      view: chosenView,
+      counts,
+      unread,
+      flags: this.flags(),
+      roster: publicRoster(),
+      routing
+    };
+  }
+
+  inboxView(scope, user, view = "") {
+    const data = this.bootstrap(scope, user, view);
+    const routing = data.routing;
+    const chosenView = view || routing.defaultView || "all";
+    return {
+      view: chosenView,
+      routing,
+      threads: filterThreadsForView(data.threads, chosenView, routing, user)
+    };
   }
 
   async getThread(id) {
@@ -431,6 +514,7 @@ export class Desk extends DurableObject {
       now,
       id
     );
+    this.claimThread(id, name);
     const messages = attachment
       ? buildLineMessages({ text: body, attachment: this.attachmentForLine(attachment), origin })
       : [{ type: "text", text: body.slice(0, 4900) }];
@@ -458,11 +542,16 @@ export class Desk extends DurableObject {
   }
 
   async takeover(id, assignee) {
-    this.thread(id);
+    const thread = this.thread(id);
     const name = cleanLabel(assignee) || "客服";
     const now = Date.now();
+    // Shared-county threads stay with the first person who took over or replied.
+    if (thread.claimed_by) {
+      return { ok: true, claimedBy: thread.claimed_by, alreadyClaimed: true };
+    }
     this.ctx.storage.sql.exec(
-      "UPDATE threads SET status = 'human', accepted = 1, ai_enabled = 0, ai_deadline = NULL, assignee = ?, updated_at = ? WHERE id = ?",
+      "UPDATE threads SET status = 'human', accepted = 1, ai_enabled = 0, ai_deadline = NULL, assignee = ?, claimed_by = ?, updated_at = ? WHERE id = ?",
+      name,
       name,
       now,
       id
@@ -470,7 +559,36 @@ export class Desk extends DurableObject {
     this.addMessage(id, "system", "", `${name} 已接手，Grok Bot 停止自動回覆`, now);
     this.armHumanIdle(id, now, false);
     await this.scheduleAlarm();
-    return { ok: true };
+    return { ok: true, claimedBy: name };
+  }
+
+  claimThread(id, name) {
+    const thread = this.thread(id);
+    if (thread.claimed_by) return thread.claimed_by;
+    const owner = cleanLabel(name) || "客服";
+    this.ctx.storage.sql.exec("UPDATE threads SET claimed_by = ? WHERE id = ?", owner, id);
+    return owner;
+  }
+
+  setThreadCounty(id, body = {}) {
+    this.thread(id);
+    const rawCounty = body.county ?? body.city;
+    const rawAddress = body.address ?? body.propertyAddress ?? body.property_address;
+    if (rawCounty === undefined && rawAddress === undefined) {
+      throw Object.assign(new Error("請提供縣市或完整地址"), { status: 400 });
+    }
+    const source = String(rawCounty || rawAddress || "").trim();
+    if (!source || source === "公共區" || source === "未設定") {
+      const now = Date.now();
+      this.ctx.storage.sql.exec("UPDATE threads SET county = '', updated_at = ? WHERE id = ?", now, id);
+      return { ok: true, county: "", publicArea: true, specialists: [] };
+    }
+    const county = parseCounty(source);
+    if (!county) throw Object.assign(new Error("無法從這筆資料判斷縣市"), { status: 400 });
+    const now = Date.now();
+    this.ctx.storage.sql.exec("UPDATE threads SET county = ?, updated_at = ? WHERE id = ?", county, now, id);
+    const specialists = publicRoster().specialists.filter((item) => item.counties.includes(county)).map((item) => item.name);
+    return { ok: true, county, publicArea: specialists.length === 0, specialists };
   }
 
   async release(id) {
@@ -500,7 +618,8 @@ export class Desk extends DurableObject {
     const region = REGIONS.includes(patch.region) ? patch.region : null;
     const audience = AUDIENCES.includes(patch.audience) ? patch.audience : null;
     const scope = SCOPES.includes(patch.scope) ? patch.scope : null;
-    if (!region && !audience && !scope) throw Object.assign(new Error("沒有可更新的欄位"), { status: 400 });
+    const hasCounty = patch.county !== undefined || patch.address !== undefined;
+    if (!region && !audience && !scope && !hasCounty) throw Object.assign(new Error("沒有可更新的欄位"), { status: 400 });
     const now = Date.now();
     if (region) this.ctx.storage.sql.exec("UPDATE threads SET region = ?, updated_at = ? WHERE id = ?", region, now, id);
     if (audience) this.ctx.storage.sql.exec("UPDATE threads SET audience = ?, updated_at = ? WHERE id = ?", audience, now, id);
@@ -508,6 +627,7 @@ export class Desk extends DurableObject {
       this.ctx.storage.sql.exec("UPDATE threads SET scope = ?, updated_at = ? WHERE id = ?", scope, now, id);
       this.ctx.storage.sql.exec("UPDATE complaints SET scope = ? WHERE thread_id = ?", scope, id);
     }
+    if (hasCounty) this.setThreadCounty(id, patch);
     return { ok: true };
   }
 
@@ -1006,19 +1126,22 @@ export class Desk extends DurableObject {
     if (this.env.DEMO_MODE !== "1") throw Object.assign(new Error("示範入口已關閉"), { status: 404 });
     const now = Date.now();
     const samples = [
-      ["demo-landlord", "測試房東", "human", "北區", "房東", "請問合約什麼時候到期？我想先了解續約。", 0, now - 4 * 60 * 1000],
-      ["demo-tenant", "測試房客", "ai", "中區", "房客", "租金可以在哪裡查？", 1, now - 30 * 1000],
-      ["demo-lead", "測試新客戶", "normal", "南區", "新客戶", "想先了解社會住宅申請方式。", 0, now - 2 * 60 * 60 * 1000],
-      ["demo-media", "測試圖片與換行", "human", "北區", "房客", "我想詢問加入社宅條件", 0, now - 90 * 1000]
+      ["demo-landlord", "測試房東", "human", "北區", "房東", "請問合約什麼時候到期？我想先了解續約。", 0, now - 4 * 60 * 1000, "新北市"],
+      ["demo-tenant", "測試房客", "ai", "中區", "房客", "租金可以在哪裡查？", 1, now - 30 * 1000, "臺中市"],
+      ["demo-lead", "測試新客戶", "normal", "南區", "新客戶", "想先了解社會住宅申請方式。", 0, now - 2 * 60 * 60 * 1000, "高雄市"],
+      ["demo-media", "測試圖片與換行", "human", "北區", "房客", "我想詢問加入社宅條件", 0, now - 90 * 1000, ""]
     ];
-    for (const [id, name, status, region, audience, text, ai, at] of samples) {
+    for (const [id, name, status, region, audience, text, ai, at, county] of samples) {
       const exists = rows(this.ctx.storage.sql.exec("SELECT id FROM threads WHERE id = ?", id))[0];
-      if (exists) continue;
+      if (exists) {
+        this.ctx.storage.sql.exec("UPDATE threads SET county = ? WHERE id = ? AND (county IS NULL OR county = '')", county, id);
+        continue;
+      }
       this.ctx.storage.sql.exec(
         `INSERT INTO threads (
           id, display_name, scope, status, accepted, assignee, region, audience, last_text, last_role, last_at,
-          unread, queued_at, ai_enabled, updated_at
-        ) VALUES (?, ?, '公司件', ?, ?, '', ?, ?, ?, 'user', ?, 1, ?, ?, ?)`,
+          unread, queued_at, ai_enabled, updated_at, county
+        ) VALUES (?, ?, '公司件', ?, ?, '', ?, ?, ?, 'user', ?, 1, ?, ?, ?, ?)`,
         id,
         name,
         status,
@@ -1029,7 +1152,8 @@ export class Desk extends DurableObject {
         at,
         status === "human" ? at : null,
         ai,
-        now
+        now,
+        county
       );
       this.addMessage(id, "user", name, text, at);
     }
@@ -1044,19 +1168,22 @@ export class Desk extends DurableObject {
 
   seedRepairsAndNotifications(now) {
     const samples = [
-      ["demo-repair-landlord", "測試修繕房東", "human", "北區", "房東", "廚房水龍頭一直漏水，照片如附。地址是台北市大安區和平東路二段 100 號 3 樓。", now - 12 * 60 * 1000],
-      ["demo-repair-tenant", "測試修繕房客", "ai", "中區", "房客", "浴室天花板有水痕，想請人來看。", now - 6 * 60 * 1000],
-      ["demo-repair-filed", "測試已建檔修繕", "human", "南區", "房東", "冷氣不冷，已經請廠商看過。", now - 40 * 60 * 1000]
+      ["demo-repair-landlord", "測試修繕房東", "human", "北區", "房東", "廚房水龍頭一直漏水，照片如附。地址是台北市大安區和平東路二段 100 號 3 樓。", now - 12 * 60 * 1000, "臺北市"],
+      ["demo-repair-tenant", "測試修繕房客", "ai", "中區", "房客", "浴室天花板有水痕，想請人來看。", now - 6 * 60 * 1000, "臺中市"],
+      ["demo-repair-filed", "測試已建檔修繕", "human", "南區", "房東", "冷氣不冷，已經請廠商看過。", now - 40 * 60 * 1000, "高雄市"]
     ];
-    for (const [id, name, status, region, audience, text, at] of samples) {
+    for (const [id, name, status, region, audience, text, at, county] of samples) {
       const exists = rows(this.ctx.storage.sql.exec("SELECT id FROM threads WHERE id = ?", id))[0];
-      if (exists) continue;
+      if (exists) {
+        this.ctx.storage.sql.exec("UPDATE threads SET county = ? WHERE id = ? AND (county IS NULL OR county = '')", county, id);
+        continue;
+      }
       this.ctx.storage.sql.exec(
         `INSERT INTO threads (
           id, display_name, scope, status, accepted, assignee, region, audience, last_text, last_role, last_at,
-          unread, queued_at, ai_enabled, updated_at
-        ) VALUES (?, ?, '公司件', ?, 0, '', ?, ?, ?, 'user', ?, 1, ?, ?, ?)`,
-        id, name, status, region, audience, text, at, status === "human" ? at : null, status === "ai" ? 1 : 0, now
+          unread, queued_at, ai_enabled, updated_at, county
+        ) VALUES (?, ?, '公司件', ?, 0, '', ?, ?, ?, 'user', ?, 1, ?, ?, ?, ?)`,
+        id, name, status, region, audience, text, at, status === "human" ? at : null, status === "ai" ? 1 : 0, now, county
       );
       this.addMessage(id, "user", name, text, at);
       const mediaId = this.saveMedia(id, "image/png", demoPngBytes());
@@ -1354,7 +1481,7 @@ export class Desk extends DurableObject {
   // Same end state as 交回 Grok Bot: AI on, not accepted, no assignee. Complaints stay as they are.
   handBackToAi(id, now, note) {
     this.ctx.storage.sql.exec(
-      "UPDATE threads SET status = 'ai', accepted = 0, ai_enabled = 1, assignee = '', ai_deadline = NULL, human_deadline = NULL, updated_at = ? WHERE id = ?",
+      "UPDATE threads SET status = 'ai', accepted = 0, ai_enabled = 1, assignee = '', claimed_by = '', ai_deadline = NULL, human_deadline = NULL, updated_at = ? WHERE id = ?",
       now,
       id
     );
@@ -1382,7 +1509,7 @@ export class Desk extends DurableObject {
 
   autoHandBackToAi(id, now) {
     const cursor = this.ctx.storage.sql.exec(
-      "UPDATE threads SET status = 'ai', accepted = 0, ai_enabled = 1, assignee = '', ai_deadline = NULL, human_deadline = NULL, updated_at = ? WHERE id = ? AND status = 'human'",
+      "UPDATE threads SET status = 'ai', accepted = 0, ai_enabled = 1, assignee = '', claimed_by = '', ai_deadline = NULL, human_deadline = NULL, updated_at = ? WHERE id = ? AND status = 'human'",
       now,
       id
     );
@@ -2060,7 +2187,10 @@ function publicThread(thread) {
     status: thread.status,
     accepted: Boolean(thread.accepted),
     assignee: thread.assignee || "",
+    claimedBy: thread.claimed_by || "",
     region: thread.region,
+    county: thread.county || "",
+    publicArea: !isRosterCounty(thread.county || ""),
     audience: thread.audience,
     lastText: thread.last_text || "",
     lastAt: thread.last_at,
