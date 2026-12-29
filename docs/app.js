@@ -394,7 +394,7 @@ function renderDetail(thread) {
     $("detail").innerHTML = `
       <div class="card contract-info-card"><div class="section-title"><h3>媒合與合約資訊</h3></div><div class="message-detail-block">選擇對話後，這裡會帶出名稱與進線來源。</div></div>
       <div class="card"><div class="section-title"><h3>客戶與案件資訊</h3></div><div class="message-list-empty" style="min-height:140px"><div><div class="empty-icon">□</div><strong>尚未選擇對話</strong></div></div></div>
-      <div class="card"><div class="section-title"><h3>標籤與推播控制</h3></div><div class="message-detail-block">公司端回覆官方帳號一律透過這個客服平台。接手後 Grok Bot 會停止自動回覆。</div></div>`;
+      <div class="card tag-push-card"><div class="section-title"><h3>標籤與推播控制</h3></div><div class="message-detail-block">公司端回覆官方帳號一律透過這個客服平台。接手後 Grok Bot 會停止自動回覆。</div></div>`;
     return;
   }
   const options = (items, current) => items.map((item) => `<option ${item === current ? "selected" : ""}>${esc(item)}</option>`).join("");
@@ -433,7 +433,7 @@ function renderDetail(thread) {
         <button class="btn primary" id="createRepair" type="button">建立修繕紀錄</button>
       </div>
     </div>
-    <div class="card">
+    <div class="card tag-push-card">
       <div class="section-title"><h3>標籤與推播控制</h3></div>
       <div class="message-detail-block">回覆只會從這個平台送到官方帳號。接手後 Grok Bot 會停止自動回覆。</div>
       <div class="detail-actions">
