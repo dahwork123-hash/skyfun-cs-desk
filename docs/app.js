@@ -16,6 +16,7 @@ const state = {
   selectedId: "",
   detail: null,
   sending: false,
+  attachment: null,
   user: null,
   dashboardMonth: "",
   collectionFilter: "all",
@@ -286,6 +287,8 @@ function renderChat() {
     draft.placeholder = "尚未選擇對話";
     draft.disabled = true;
     send.disabled = true;
+    $("attachBtn").disabled = true;
+    renderAttachPreview();
     renderDetail(null);
     return;
   }
@@ -311,11 +314,35 @@ function renderChat() {
   draft.disabled = false;
   draft.placeholder = `回覆${thread.displayName}，這則訊息會送到官方帳號`;
   send.disabled = state.sending;
+  $("attachBtn").disabled = state.sending;
+  renderAttachPreview();
   renderDetail(thread);
 }
 
+function publicMediaUrl(path) {
+  if (!path) return "";
+  return `${state.api.replace(/\/$/, "")}${path}`;
+}
+
+function formatBytes(size) {
+  const n = Number(size) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function bubbleBody(message) {
+  if (message.kind === "video" && message.publicPath) {
+    const poster = message.previewPath ? ` poster="${esc(publicMediaUrl(message.previewPath))}"` : "";
+    return `<video class="bubble-video" src="${esc(publicMediaUrl(message.publicPath))}"${poster} controls playsinline preload="metadata"></video>`;
+  }
+  if (message.kind === "file" && message.publicPath) {
+    return `<div class="bubble-file"><b>${esc(message.filename || "檔案")}</b><span class="muted">${esc(formatBytes(message.byteLength))}</span><a href="${esc(publicMediaUrl(message.publicPath))}" target="_blank" rel="noopener">下載檔案</a></div>`;
+  }
   const imageLike = message.kind === "image" || message.mediaId || message.text === "[圖片]";
+  if (imageLike && message.publicPath) {
+    return `<img class="bubble-image" src="${esc(publicMediaUrl(message.publicPath))}" alt="${esc(message.filename || "聊天圖片")}">`;
+  }
   if (imageLike && message.mediaId) {
     return `<img class="bubble-image" data-media="${esc(message.mediaId)}" alt="聊天圖片">`;
   }
@@ -543,7 +570,10 @@ async function openThread(id, resetDraft) {
   await api(`/api/threads/${encodeURIComponent(id)}/read`, { method: "POST", body: "{}" });
   const listed = state.threads.find((thread) => thread.id === id);
   if (listed) listed.unread = 0;
-  if (resetDraft) $("draft").value = "";
+  if (resetDraft) {
+    $("draft").value = "";
+    clearAttachment();
+  }
   renderList();
   if (window.innerWidth <= 780) $("split").classList.add("chat-open");
   renderChat();
@@ -868,6 +898,7 @@ $("scopeSwitch").addEventListener("click", async (event) => {
   if (repairsVisible()) loadRepairs();
   state.selectedId = "";
   state.detail = null;
+  clearAttachment();
   listSignature = "";
   renderChat();
   try {
@@ -922,18 +953,244 @@ $("backToMessages").addEventListener("click", () => {
   $("nav").querySelector('[data-page="messages"]').click();
 });
 
+const IMAGE_MAX_BYTES = 10_000_000;
+const PREVIEW_MAX_BYTES = 1_000_000;
+const VIDEO_MAX_BYTES = 50_000_000;
+const FILE_MAX_BYTES = 20_000_000;
+const CHUNK_BYTES = 1_000_000;
+
+function attachmentKind(file) {
+  const type = String(file.type || "").toLowerCase();
+  const name = String(file.name || "").toLowerCase();
+  if (type.startsWith("image/") || /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/.test(name)) return "image";
+  if (type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/.test(name)) return "video";
+  return "file";
+}
+
+function renderAttachPreview() {
+  const box = $("attachPreview");
+  const item = state.attachment;
+  if (!item) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  box.hidden = false;
+  const media = item.kind === "image"
+    ? `<img src="${esc(item.previewUrl)}" alt="">`
+    : item.kind === "video"
+      ? `<video src="${esc(item.previewUrl)}" muted playsinline></video>`
+      : `<div class="logo">檔</div>`;
+  box.innerHTML = `${media}<div class="composer-attach-meta"><b>${esc(item.filename)}</b><span>${esc(item.kind === "image" ? "圖片" : item.kind === "video" ? "影片" : "檔案")} · ${esc(formatBytes(item.size))}</span></div><button class="btn ghost btn-sm" id="clearAttach" type="button">移除</button>`;
+}
+
+function clearAttachment() {
+  if (state.attachment?.previewUrl) URL.revokeObjectURL(state.attachment.previewUrl);
+  state.attachment = null;
+  if ($("attachFile")) $("attachFile").value = "";
+  renderAttachPreview();
+}
+
+function canvasBlob(canvas, type, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("圖片轉換失敗")), type, quality);
+  });
+}
+
+async function blobToJpeg(source, maxBytes) {
+  const bitmap = await createImageBitmap(source);
+  let width = bitmap.width;
+  let height = bitmap.height;
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  let quality = 0.86;
+  for (let i = 0; i < 8; i += 1) {
+    canvas.width = Math.max(1, Math.round(width));
+    canvas.height = Math.max(1, Math.round(height));
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await canvasBlob(canvas, "image/jpeg", quality);
+    if (blob.size <= maxBytes) {
+      bitmap.close();
+      return blob;
+    }
+    if (quality > 0.55) quality -= 0.12;
+    else {
+      width *= 0.82;
+      height *= 0.82;
+    }
+  }
+  bitmap.close();
+  throw new Error("圖片轉換後仍超過大小限制，請改傳較小的圖。");
+}
+
+async function makePreviewJpeg(source) {
+  return blobToJpeg(source, PREVIEW_MAX_BYTES);
+}
+
+async function videoPreviewJpeg(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.src = url;
+    await new Promise((resolve, reject) => {
+      video.onloadeddata = resolve;
+      video.onerror = () => reject(new Error("無法讀取這部影片，請改傳 MP4。"));
+    });
+    if (video.duration && Number.isFinite(video.duration)) {
+      video.currentTime = Math.min(0.2, Math.max(video.duration / 4, 0));
+      await new Promise((resolve) => { video.onseeked = resolve; setTimeout(resolve, 400); });
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth || 640;
+    canvas.height = video.videoHeight || 360;
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob = await canvasBlob(canvas, "image/jpeg", 0.82);
+    if (blob.size <= PREVIEW_MAX_BYTES) return blob;
+    return blobToJpeg(blob, PREVIEW_MAX_BYTES);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function prepareAttachment(file) {
+  if (!file) return;
+  const kind = attachmentKind(file);
+  if (kind === "image") {
+    if (file.size > IMAGE_MAX_BYTES && !file.type.startsWith("image/")) {
+      throw new Error("圖片超過 10 MB，請改傳較小的 JPEG 或 PNG。");
+    }
+    let payload = file;
+    const rawType = String(file.type || "").toLowerCase();
+    let contentType = rawType === "image/png" ? "image/png" : (rawType === "image/jpeg" || rawType === "image/jpg") ? "image/jpeg" : "";
+    if (!contentType || file.size > IMAGE_MAX_BYTES) {
+      payload = await blobToJpeg(file, IMAGE_MAX_BYTES);
+      contentType = "image/jpeg";
+    }
+    if (payload.size > IMAGE_MAX_BYTES) throw new Error("圖片超過 10 MB，請改傳較小的 JPEG 或 PNG。");
+    const preview = payload.size <= PREVIEW_MAX_BYTES && (contentType === "image/jpeg" || contentType === "image/png")
+      ? payload
+      : await makePreviewJpeg(payload);
+    const filename = contentType === "image/png" ? (file.name.replace(/\.[^.]+$/, "") + ".png") : (file.name.replace(/\.[^.]+$/, "") + ".jpg");
+    clearAttachment();
+    state.attachment = {
+      kind,
+      file: payload,
+      preview,
+      filename: filename || "image.jpg",
+      contentType,
+      size: payload.size,
+      previewUrl: URL.createObjectURL(payload)
+    };
+    renderAttachPreview();
+    return;
+  }
+  if (kind === "video") {
+    const mp4 = file.type === "video/mp4" || file.name.toLowerCase().endsWith(".mp4");
+    if (!mp4) throw new Error("影片請使用 MP4 格式。");
+    if (file.size > VIDEO_MAX_BYTES) throw new Error("影片超過 50 MB，請改傳較短或較小的 MP4。");
+    const preview = await videoPreviewJpeg(file);
+    clearAttachment();
+    state.attachment = {
+      kind,
+      file,
+      preview,
+      filename: file.name || "video.mp4",
+      contentType: "video/mp4",
+      size: file.size,
+      previewUrl: URL.createObjectURL(file)
+    };
+    renderAttachPreview();
+    return;
+  }
+  if (file.size > FILE_MAX_BYTES) throw new Error("檔案超過 20 MB，請改傳較小的檔案。");
+  clearAttachment();
+  state.attachment = {
+    kind: "file",
+    file,
+    preview: null,
+    filename: file.name || "file",
+    contentType: file.type || "application/octet-stream",
+    size: file.size,
+    previewUrl: ""
+  };
+  renderAttachPreview();
+}
+
+async function apiUpload(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  const response = await fetch(apiUrl(path), { ...options, headers });
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    state.token = "";
+    localStorage.removeItem("csToken");
+    showLogin("登入已逾期，請重新進入");
+    throw new Error("請重新登入");
+  }
+  if (!response.ok) throw new Error(data.error || "連線失敗");
+  return data;
+}
+
+async function uploadBlob(threadId, blob, { filename, contentType, kind }) {
+  const started = await api(`/api/threads/${encodeURIComponent(threadId)}/uploads`, {
+    method: "POST",
+    body: JSON.stringify({ filename, contentType, kind, byteLength: blob.size })
+  });
+  for (let seq = 0; seq < started.chunkCount; seq += 1) {
+    const chunk = blob.slice(seq * CHUNK_BYTES, Math.min(blob.size, (seq + 1) * CHUNK_BYTES));
+    await apiUpload(`/api/uploads/${encodeURIComponent(started.id)}/chunks/${seq}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: chunk
+    });
+  }
+  return started;
+}
+
+async function uploadAttachment(threadId, item) {
+  let previewId = "";
+  if (item.preview) {
+    const preview = await uploadBlob(threadId, item.preview, {
+      filename: "preview.jpg",
+      contentType: item.preview.type === "image/png" ? "image/png" : "image/jpeg",
+      kind: "preview"
+    });
+    await api(`/api/uploads/${encodeURIComponent(preview.id)}/complete`, { method: "POST", body: "{}" });
+    previewId = preview.id;
+  }
+  const original = await uploadBlob(threadId, item.file, {
+    filename: item.filename,
+    contentType: item.contentType,
+    kind: item.kind
+  });
+  return api(`/api/uploads/${encodeURIComponent(original.id)}/complete`, {
+    method: "POST",
+    body: JSON.stringify({ previewId })
+  });
+}
+
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = $("draft").value.trim();
-  if (!text || !state.selectedId || state.sending) return;
+  if ((!text && !state.attachment) || !state.selectedId || state.sending) return;
   state.sending = true;
   $("send").disabled = true;
+  $("attachBtn").disabled = true;
   try {
+    let attachmentId = "";
+    if (state.attachment) {
+      const uploaded = await uploadAttachment(state.selectedId, state.attachment);
+      attachmentId = uploaded.id;
+    }
     const result = await api(`/api/threads/${encodeURIComponent(state.selectedId)}/reply`, {
       method: "POST",
-      body: JSON.stringify({ text, assignee: agentName() })
+      body: JSON.stringify({ text, assignee: agentName(), attachmentId })
     });
     $("draft").value = "";
+    clearAttachment();
     await refresh();
     await openThread(state.selectedId, false);
     toast(result.mode === "demo" ? "已記入對話。目前是本地示範，尚未送到 LINE。" : "已送到官方帳號");
@@ -942,7 +1199,36 @@ $("composer").addEventListener("submit", async (event) => {
   } finally {
     state.sending = false;
     $("send").disabled = false;
+    $("attachBtn").disabled = !state.selectedId;
   }
+});
+
+$("attachBtn").addEventListener("click", () => $("attachFile").click());
+$("attachFile").addEventListener("change", () => {
+  const file = $("attachFile").files?.[0];
+  prepareAttachment(file).catch((error) => toast(error.message));
+});
+$("attachPreview").addEventListener("click", (event) => {
+  if (event.target.id === "clearAttach") clearAttachment();
+});
+$("composer").addEventListener("dragover", (event) => {
+  if (!state.selectedId) return;
+  event.preventDefault();
+  $("composer").classList.add("is-drop");
+});
+$("composer").addEventListener("dragleave", () => $("composer").classList.remove("is-drop"));
+$("composer").addEventListener("drop", (event) => {
+  $("composer").classList.remove("is-drop");
+  if (!state.selectedId) return;
+  event.preventDefault();
+  const file = event.dataTransfer?.files?.[0];
+  prepareAttachment(file).catch((error) => toast(error.message));
+});
+$("draft").addEventListener("paste", (event) => {
+  const file = [...(event.clipboardData?.files || [])][0];
+  if (!file || !state.selectedId) return;
+  event.preventDefault();
+  prepareAttachment(file).catch((error) => toast(error.message));
 });
 
 $("draft").addEventListener("keydown", (event) => {
@@ -1323,6 +1609,7 @@ $("deleteThread").addEventListener("click", async () => {
     state.selectedId = "";
     state.detail = null;
     $("draft").value = "";
+    clearAttachment();
     listSignature = "";
     $("split").classList.remove("chat-open");
     renderList();
