@@ -1,4 +1,5 @@
 import { Desk } from "./desk.js";
+import { CHUNK_BYTES, parseByteRange } from "./outbound.js";
 
 export { Desk };
 
@@ -13,6 +14,10 @@ export default {
       }
       if (request.method === "POST" && url.pathname === "/api/grok/reply") {
         return await grokCallback(request, env);
+      }
+      const publicMedia = url.pathname.match(/^\/public\/media\/([^/]+)(?:\/([^/]*))?$/);
+      if (publicMedia && (request.method === "GET" || request.method === "HEAD")) {
+        return await servePublicMedia(request, env, decodeURIComponent(publicMedia[1]));
       }
       const callback = callbackAuth(request, env);
       if (callback.ok) {
@@ -147,6 +152,25 @@ export default {
         return json(await desk(env).seedDemo(), 200, request);
       }
 
+      const uploadStart = url.pathname.match(/^\/api\/threads\/([^/]+)\/uploads$/);
+      if (uploadStart && request.method === "POST") {
+        const body = await readJson(request);
+        return json(await desk(env).startOutboundUpload(decodeURIComponent(uploadStart[1]), body), 200, request);
+      }
+      const uploadChunk = url.pathname.match(/^\/api\/uploads\/([^/]+)\/chunks\/(\d+)$/);
+      if (uploadChunk && request.method === "PUT") {
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        if (bytes.byteLength > CHUNK_BYTES) return json({ error: "檔案分段超過大小限制" }, 400, request);
+        return json(await desk(env).putOutboundChunk(decodeURIComponent(uploadChunk[1]), Number(uploadChunk[2]), bytes), 200, request);
+      }
+      const uploadDone = url.pathname.match(/^\/api\/uploads\/([^/]+)\/(complete|delete)$/);
+      if (uploadDone && request.method === "POST") {
+        const id = decodeURIComponent(uploadDone[1]);
+        if (uploadDone[2] === "delete") return json(await desk(env).deleteOutboundUpload(id), 200, request);
+        const body = await readJson(request);
+        return json(await desk(env).completeOutboundUpload(id, body), 200, request);
+      }
+
       const threadMatch = url.pathname.match(/^\/api\/threads\/([^/]+)(?:\/([a-z]+))?$/);
       if (threadMatch) {
         const id = decodeURIComponent(threadMatch[1]);
@@ -154,7 +178,12 @@ export default {
         if (request.method === "GET" && !action) return json(await desk(env).getThread(id), 200, request);
         const body = request.method === "POST" ? await readJson(request) : {};
         if (request.method === "POST" && action === "read") return json(await desk(env).markRead(id), 200, request);
-        if (request.method === "POST" && action === "reply") return json(await desk(env).reply(id, body.text, actorName(me, body.assignee)), 200, request);
+        if (request.method === "POST" && action === "reply") {
+          return json(await desk(env).reply(id, body.text, actorName(me, body.assignee), {
+            attachmentId: body.attachmentId || body.attachment_id || "",
+            origin: url.origin
+          }), 200, request);
+        }
         if (request.method === "POST" && action === "takeover") return json(await desk(env).takeover(id, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "release") return json(await desk(env).release(id), 200, request);
         if (request.method === "POST" && action === "normal") return json(await desk(env).markNormal(id), 200, request);
@@ -432,12 +461,79 @@ function json(data, status, request) {
   });
 }
 
+async function servePublicMedia(request, env, token) {
+  const meta = await desk(env).getPublicMedia(token);
+  if (!meta) return json({ error: "找不到這個檔案" }, 404, request);
+  const range = parseByteRange(request.headers.get("Range"), meta.byteLength);
+  if (range.unsatisfiable) {
+    return new Response(null, {
+      status: 416,
+      headers: {
+        "Content-Range": `bytes */${meta.byteLength}`,
+        "Accept-Ranges": "bytes",
+        ...cors(request)
+      }
+    });
+  }
+  const length = meta.byteLength ? range.end - range.start + 1 : 0;
+  const download = meta.kind === "file";
+  const filename = String(meta.filename || "download").replace(/"/g, "");
+  const headers = {
+    "Content-Type": meta.contentType || "application/octet-stream",
+    "Content-Length": String(length),
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "public, max-age=3600",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${filename}"`,
+    ...cors(request)
+  };
+  if (range.partial) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${meta.byteLength}`;
+  if (request.method === "HEAD" || !meta.byteLength) {
+    return new Response(null, { status: range.partial ? 206 : 200, headers });
+  }
+  const stub = desk(env);
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        let offset = range.start;
+        while (offset <= range.end) {
+          const seq = Math.floor(offset / CHUNK_BYTES);
+          const chunk = asBytes(await stub.readPublicChunk(token, seq));
+          if (!chunk.byteLength) {
+            controller.error(new Error("missing chunk"));
+            return;
+          }
+          const chunkStart = seq * CHUNK_BYTES;
+          const from = offset - chunkStart;
+          const to = Math.min(chunk.byteLength, range.end - chunkStart + 1);
+          controller.enqueue(chunk.slice(from, to));
+          offset = chunkStart + to;
+        }
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    }
+  });
+  return new Response(stream, { status: range.partial ? 206 : 200, headers });
+}
+
+function asBytes(value) {
+  if (!value) return new Uint8Array();
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return Uint8Array.from(value);
+  return new Uint8Array();
+}
+
 function cors(request) {
   const origin = request.headers.get("Origin");
   return {
     "Access-Control-Allow-Origin": origin || "*",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, HEAD, OPTIONS",
+    "Access-Control-Expose-Headers": "Accept-Ranges, Content-Range, Content-Length, Content-Disposition",
     Vary: "Origin"
   };
 }
