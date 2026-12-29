@@ -309,7 +309,10 @@ function renderChat() {
     ? `<article class="suggestion"><b>Grok Bot 草稿</b><p>${esc(displayText(thread.suggestedReply))}</p><button class="btn primary" id="useSuggestion" type="button">改由人工送出這則</button></article>`
     : "";
   box.innerHTML = `<div class="thread">${messages || `<div class="system-line">這段對話還沒有訊息</div>`}</div>${suggestion}`;
-  hydrateChatImages(box);
+  hydrateChatImages(box).then(() => {
+    if (stick) box.scrollTop = box.scrollHeight;
+  });
+  bindChatMediaScroll(box, stick);
   if (stick) box.scrollTop = box.scrollHeight;
   draft.disabled = false;
   draft.placeholder = `回覆${thread.displayName}，這則訊息會送到官方帳號`;
@@ -350,6 +353,15 @@ function bubbleBody(message) {
     return `<span>[圖片]</span><div class="bubble-image-note">這張圖當時沒有保存，無法再顯示原圖。</div>`;
   }
   return esc(displayText(message.text));
+}
+
+function bindChatMediaScroll(box, stick) {
+  if (!stick) return;
+  box.querySelectorAll("img.bubble-image, video.bubble-video").forEach((node) => {
+    const bump = () => { box.scrollTop = box.scrollHeight; };
+    node.addEventListener("load", bump, { once: true });
+    node.addEventListener("loadeddata", bump, { once: true });
+  });
 }
 
 async function hydrateChatImages(box) {
@@ -578,7 +590,10 @@ async function openThread(id, resetDraft) {
   if (window.innerWidth <= 780) $("split").classList.add("chat-open");
   renderChat();
   const box = $("messages");
-  if (resetDraft) box.scrollTop = box.scrollHeight;
+  if (resetDraft) {
+    box.scrollTop = box.scrollHeight;
+    requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+  }
 }
 
 async function act(path, body) {
