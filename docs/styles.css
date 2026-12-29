@@ -346,8 +346,8 @@ button:active { transform: scale(.96); }
 .composer-row { display: flex; gap: 10px; align-items: flex-end; }
 .chat-input textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: #fff; min-height: 46px; }
 .attach-btn { flex: 0 0 auto; min-width: 64px; }
-.composer-attach { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
-.composer-attach img, .composer-attach video { width: 64px; height: 64px; object-fit: cover; border-radius: 10px; background: #efeae0; }
+.composer-attach { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.composer-attach img, .composer-attach video { width: 48px; height: 48px; object-fit: cover; border-radius: 8px; background: #efeae0; }
 .composer-attach-meta { min-width: 0; flex: 1; }
 .composer-attach-meta b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-attach-meta span { color: var(--muted); font-size: 12px; }
