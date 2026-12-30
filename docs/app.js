@@ -158,7 +158,11 @@ async function loadUsers() {
     }
     const specialists = state.roster.specialists || [];
     box.innerHTML = `<table class="account-table"><thead><tr><th>帳號</th><th>姓名</th><th>負責專員</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
-      <td>${esc(u.username)}</td><td>${esc(u.displayName || "—")}</td>
+      <td>${esc(u.username)}</td>
+      <td><div class="name-edit">
+        <input class="input name-input" data-name-user="${esc(u.username)}" maxlength="30" value="${esc(u.displayName || "")}" aria-label="編輯姓名">
+        <button class="btn ghost btn-sm" type="button" data-save-name="${esc(u.username)}">儲存</button>
+      </div></td>
       <td><select data-roster-user="${esc(u.username)}" aria-label="設定負責專員">
         <option value="">未指定</option>
         ${specialists.map((item) => `<option value="${esc(item.name)}" ${item.name === (u.specialist || u.resolvedSpecialist) ? "selected" : ""}>${esc(item.name)}</option>`).join("")}
@@ -256,12 +260,10 @@ function fillRegionSwitch() {
   const select = $("region");
   if (!select) return;
   const current = state.region;
-  const specialists = state.roster.specialists || [];
   const counties = state.roster.rosterCounties || [];
   select.innerHTML = [
     `<option value="mine">我的區域</option>`,
     `<option value="public">公共區</option>`,
-    ...specialists.map((item) => `<option value="specialist:${esc(item.name)}">${esc(item.name)}</option>`),
     ...counties.map((county) => `<option value="county:${esc(county)}">${esc(county)}</option>`),
     `<option value="all">全部</option>`
   ].join("");
@@ -777,7 +779,42 @@ $("usersTable").addEventListener("change", async (event) => {
   }
 });
 
+async function saveUserName(username) {
+  const input = $("usersTable").querySelector(`input[data-name-user="${CSS.escape(username)}"]`);
+  const name = input?.value.trim() || "";
+  if (!name) {
+    toast("姓名不能空白");
+    return;
+  }
+  await api(`/api/users/${encodeURIComponent(username)}/name`, {
+    method: "POST",
+    body: JSON.stringify({ name })
+  });
+  toast("已更新姓名");
+  await loadUsers();
+}
+
+$("usersTable").addEventListener("keydown", async (event) => {
+  const input = event.target.closest("input[data-name-user]");
+  if (!input || event.key !== "Enter") return;
+  event.preventDefault();
+  try {
+    await saveUserName(input.dataset.nameUser);
+  } catch (error) {
+    toast(error.message);
+  }
+});
+
 $("usersTable").addEventListener("click", async (event) => {
+  const saveName = event.target.closest("button[data-save-name]");
+  if (saveName) {
+    try {
+      await saveUserName(saveName.dataset.saveName);
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
   const button = event.target.closest("button[data-action]");
   if (!button) return;
   const { user, action } = button.dataset;
