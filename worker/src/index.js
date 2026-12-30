@@ -50,7 +50,7 @@ export default {
         if (request.method === "GET" && url.pathname === "/api/users") {
           return json({ users: await desk(env).listUsers() }, 200, request);
         }
-        const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(approve|disable|delete|roster))?$/);
+        const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(approve|disable|delete|roster|name))?$/);
         if (userMatch && request.method === "POST") {
           const username = decodeURIComponent(userMatch[1]);
           const action = userMatch[2] || (await readJson(request)).action;
@@ -60,6 +60,10 @@ export default {
           if (action === "roster") {
             const body = await readJson(request);
             return json(await desk(env).setStaffSpecialist(username, body.specialist ?? body.region ?? ""), 200, request);
+          }
+          if (action === "name") {
+            const body = await readJson(request);
+            return json(await desk(env).setUserDisplayName(username, body.name ?? body.displayName ?? ""), 200, request);
           }
           return json({ error: "不支援的帳號操作" }, 400, request);
         }

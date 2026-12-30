@@ -290,6 +290,31 @@ export class Desk extends DurableObject {
     });
   }
 
+  setUserDisplayName(username, name) {
+    const account = String(username || "").trim();
+    const user = rows(this.ctx.storage.sql.exec("SELECT username FROM users WHERE username = ?", account))[0];
+    if (!user) throw Object.assign(new Error("找不到這個帳號"), { status: 404 });
+    const displayName = String(name ?? "").trim();
+    if (!displayName) throw Object.assign(new Error("姓名不能空白"), { status: 400 });
+    if (displayName.length > 30) throw Object.assign(new Error("姓名最多 30 個字"), { status: 400 });
+    this.ctx.storage.sql.exec(
+      "UPDATE users SET display_name = ?, updated_at = ? WHERE username = ?",
+      displayName,
+      Date.now(),
+      account
+    );
+    // Keep a manual 負責專員 assignment. Auto-match by name only when it is still 未指定.
+    const routing = this.routingFor({ username: account, displayName, role: "user" });
+    return {
+      ok: true,
+      username: account,
+      displayName,
+      specialist: routing.assignedSpecialist || "",
+      resolvedSpecialist: routing.specialist || "",
+      counties: routing.counties
+    };
+  }
+
   setStaffSpecialist(username, specialist) {
     const name = String(username || "").trim();
     const user = rows(this.ctx.storage.sql.exec("SELECT username FROM users WHERE username = ?", name))[0];
