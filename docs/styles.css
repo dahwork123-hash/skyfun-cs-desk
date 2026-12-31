@@ -773,6 +773,12 @@ button.simple-summary-card { width: 100%; color: inherit; }
 .collection-kv dt { color: var(--muted); }
 .collection-kv dd { font-weight: 800; }
 .collection-note-block { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: #f7f3e9; line-height: 1.7; white-space: pre-wrap; }
+.collection-header-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.collection-admin-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.collection-stale { background: #fff4d6; border-color: #e6c36a; color: #6a4b00; }
+.collection-empty-actions { margin-top: 12px; }
+.collection-access-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; }
+.collection-kv dd .btn { margin-left: 8px; }
 @media (max-width: 1100px) { .collection-filters { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 900px) { .collection-metrics { grid-template-columns: 1fr 1fr; } .collection-toolbar { align-items: stretch; flex-direction: column; } }
 @media (max-width: 640px) { .collection-filters { grid-template-columns: 1fr; } }

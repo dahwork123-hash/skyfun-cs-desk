@@ -90,3 +90,19 @@ curl -sS https://skyfun-cs-desk.jeff54317.workers.dev/api/admin/restore \
 ### 公司系統同步 `POST /api/renewals/sync`
 
 之後若公司系統要推送「合約剩兩個月」名單，用 Bearer `GROK_CALLBACK_SECRET` 呼叫此內部端點。可送 JSON `{ "rows": [ ... ] }`、`{ "csv": "..." }`，或 `Content-Type: text/csv` 的 CSV 本文。CSV 欄位與後台匯入相同：`case_id, 角色, 姓名, 電話, 地址, 縣市, 到期日, 負責專員`。同一 `case_id` + 角色會更新資料，不會另開一筆；通話進行中的列會略過。此端點只寫入名單，不會撥打電話。
+
+## 催收清單
+
+催收資料只存在 Worker 的 Durable Object，不再提供公開的 `docs/data/arrears.json`。登入後由 `GET /api/arrears` 讀取；電話預設遮罩，需再呼叫 `POST /api/arrears/:caseId/reveal` 才會顯示完整號碼，並寫入稽核紀錄。
+
+可查看的角色：
+
+- 管理員：全部
+- 區域主管：列上若能從縣市或地址對應到縣市，只顯示其 `supervisor_counties`；對應不到則顯示全部
+- 區域客服：預設不可看。管理員可在「角色與帳號管理」打開該帳號的催收權限
+
+管理員可在催收進度頁匯入 CSV 或 JSON `{ "asOf": "YYYY-MM-DD", "lines": [ ... ] }`，每次匯入會整批取代快照。CSV 可用中文或英文欄名，並容忍 UTF-8 BOM。建議欄位：
+
+`案件編號,物件地址,承租人,電話,欠租天數,催收狀態,欠款金額,應收日,實收款日,實收金額,代管人員,營業處,備註,物件縣市,管理區域,應收租金,合約起日,合約迄日`
+
+之後若 RPA 要推送同一份 JSON，用 Bearer `GROK_CALLBACK_SECRET` 呼叫 `POST /api/arrears/sync`。來源標記為 `skyfun-arrears-rpa`。
