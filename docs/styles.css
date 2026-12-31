@@ -521,6 +521,13 @@ button:active { transform: scale(.96); }
 .blocked-word-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px 5px 10px; border-radius: 999px; background: #f4eedc; border: 1px solid #e4d7b4; font-size: 13px; font-weight: 700; }
 .blocked-word-chip button { border: 0; background: transparent; color: #8a4b3a; font-weight: 900; cursor: pointer; padding: 0 2px; line-height: 1; }
 .blocked-words-empty { color: var(--muted); font-size: 13px; }
+.tone-checking { margin: 0; color: #6b6254; font-size: 13px; font-weight: 800; }
+.tone-warn { padding: 10px 12px; border: 1px solid #ead08a; border-radius: 10px; background: #fff8e8; color: #7a5b12; }
+.tone-warn p { margin: 0 0 8px; font-size: 13px; font-weight: 800; line-height: 1.5; }
+.tone-warn-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.tone-toggle, .tone-levels { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; font-size: 14px; font-weight: 700; }
+.tone-levels { margin-top: 4px; }
+.blocked-hint.is-tone { color: #b42318; }
 
 .desk-login { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .auth-stack { width: min(460px, 100%); }
@@ -1247,6 +1254,11 @@ body.vsplit-resizable .chat-input {
   height: var(--composer-h, 132px);
   min-height: 88px;
   overflow: auto;
+}
+body.vsplit-resizable .chat-input.is-expanded {
+  height: auto !important;
+  min-height: var(--composer-h, 132px);
+  overflow: visible !important;
 }
 body.vsplit-resizable .chat-input textarea { min-height: 46px; height: 100%; }
 .side-detail .card .section-title { cursor: default; flex-wrap: nowrap; align-items: center; }

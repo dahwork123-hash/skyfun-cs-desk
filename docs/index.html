@@ -246,6 +246,14 @@
                 </div>
                 <p class="blocked-hint" id="blockedHint" hidden></p>
                 <div class="blocked-preview" id="blockedPreview" hidden></div>
+                <p class="tone-checking" id="toneChecking" hidden>檢查中…</p>
+                <div class="tone-warn" id="toneWarn" hidden>
+                  <p id="toneWarnText"></p>
+                  <div class="tone-warn-actions">
+                    <button class="btn primary btn-sm" id="toneWarnSend" type="button">仍要送出</button>
+                    <button class="btn ghost btn-sm" id="toneWarnEdit" type="button">修改</button>
+                  </div>
+                </div>
               </form>
               <div class="composer-hint">Enter 送出，Shift+Enter 換行。可附加圖片、影片或檔案，也可拖曳或貼上。</div>
             </section>
@@ -279,6 +287,33 @@
             </div>
             <p class="desk-error" id="blockedWordsError" hidden></p>
             <div class="blocked-word-chips" id="blockedWordChips"></div>
+          </section>
+          <section class="card blocked-words-card" id="allowlistCard" aria-labelledby="allowlistTitle">
+            <div class="section-title">
+              <h3 id="allowlistTitle">放行詞設定</h3>
+              <span class="muted" id="allowlistCount">0 個</span>
+            </div>
+            <p class="muted blocked-words-lead">這些詞即使含有敏感字也不會被擋下，例如「幹部」「你媽媽」。系統已內建常見放行詞，這裡可再新增。</p>
+            <p class="muted blocked-words-lead" id="allowlistDefaults"></p>
+            <div class="blocked-words-add">
+              <textarea class="input" id="allowlistInput" rows="2" maxlength="400" placeholder="例如：幹部會議, 色彩計畫" aria-label="新增放行詞"></textarea>
+              <button class="btn primary" id="addAllowlist" type="button">新增</button>
+            </div>
+            <p class="desk-error" id="allowlistError" hidden></p>
+            <div class="blocked-word-chips" id="allowlistChips"></div>
+          </section>
+          <section class="card blocked-words-card" id="toneSettingsCard" aria-labelledby="toneSettingsTitle">
+            <div class="section-title">
+              <h3 id="toneSettingsTitle">語氣檢查</h3>
+            </div>
+            <p class="muted blocked-words-lead">敏感詞通過後，會再用 AI 判斷回覆語氣。檢查失敗或超過 3 秒時仍會放行，但敏感詞規則照常生效。</p>
+            <label class="tone-toggle"><input type="checkbox" id="toneCheckEnabled" checked> 啟用語氣檢查</label>
+            <div class="tone-levels">
+              <label><input type="checkbox" id="toneBlockLevel" checked> 阻擋「封鎖」等級</label>
+              <label><input type="checkbox" id="toneWarnLevel"> 將「警告」等級也直接阻擋</label>
+            </div>
+            <button class="btn primary" id="saveToneSettings" type="button">儲存語氣設定</button>
+            <p class="desk-error" id="toneSettingsError" hidden></p>
           </section>
         </section>
 

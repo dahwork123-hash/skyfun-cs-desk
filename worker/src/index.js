@@ -76,7 +76,10 @@ export default {
         return json({ error: "找不到這個功能" }, 404, request);
       }
       if (request.method === "GET" && url.pathname === "/api/blocked-words") {
-        return json({ words: await desk(env).blockedWordList() }, 200, request);
+        return json({
+          words: await desk(env).blockedWordList(),
+          allowlist: await desk(env).allowlistPhrases()
+        }, 200, request);
       }
       if (url.pathname === "/api/admin/blocked-words" || url.pathname.startsWith("/api/admin/blocked-words/")) {
         if (me.role !== "admin") return json({ error: "只有管理員可以設定敏感詞" }, 403, request);
@@ -95,6 +98,35 @@ export default {
           }
           const id = blockedMatch ? decodeURIComponent(blockedMatch[1]) : (body.id || body.word || url.searchParams.get("id") || url.searchParams.get("word") || "");
           return json(await desk(env).deleteBlockedWord(id), 200, request);
+        }
+        return json({ error: "找不到這個功能" }, 404, request);
+      }
+      if (url.pathname === "/api/admin/blocked-allowlist" || url.pathname.startsWith("/api/admin/blocked-allowlist/")) {
+        if (me.role !== "admin") return json({ error: "只有管理員可以設定放行詞" }, 403, request);
+        if (request.method === "GET" && url.pathname === "/api/admin/blocked-allowlist") {
+          return json(await desk(env).listAllowlist(), 200, request);
+        }
+        if (request.method === "POST" && url.pathname === "/api/admin/blocked-allowlist") {
+          const body = await readJson(request);
+          return json(await desk(env).addAllowlist(body.words ?? body.phrase ?? body.word ?? body.text ?? "", me.username), 200, request);
+        }
+        const allowMatch = url.pathname.match(/^\/api\/admin\/blocked-allowlist\/([^/]+)$/);
+        if (request.method === "DELETE" && (allowMatch || url.pathname === "/api/admin/blocked-allowlist")) {
+          let body = {};
+          if (!allowMatch) {
+            try { body = await readJson(request); } catch { body = {}; }
+          }
+          const id = allowMatch ? decodeURIComponent(allowMatch[1]) : (body.id || body.phrase || url.searchParams.get("id") || "");
+          return json(await desk(env).deleteAllowlist(id), 200, request);
+        }
+        return json({ error: "找不到這個功能" }, 404, request);
+      }
+      if (url.pathname === "/api/admin/tone-settings") {
+        if (me.role !== "admin") return json({ error: "只有管理員可以設定語氣檢查" }, 403, request);
+        if (request.method === "GET") return json(await desk(env).toneSettings(), 200, request);
+        if (request.method === "POST" || request.method === "PUT") {
+          const body = await readJson(request);
+          return json(await desk(env).setToneSettings(body), 200, request);
         }
         return json({ error: "找不到這個功能" }, 404, request);
       }
@@ -292,7 +324,8 @@ export default {
         if (request.method === "POST" && action === "reply") {
           return json(await desk(env).reply(id, body.text, actorName(me, body.assignee), {
             attachmentId: body.attachmentId || body.attachment_id || "",
-            origin: url.origin
+            origin: url.origin,
+            confirmTone: body.confirmTone === true || body.confirmTone === "true"
           }), 200, request);
         }
         if (request.method === "POST" && action === "takeover") return json(await desk(env).takeover(id, actorName(me, body.assignee)), 200, request);
@@ -307,7 +340,11 @@ export default {
           }
           return json(await desk(env).reassignThread(id, body.username || body.assignee, actorName(me, body.by)), 200, request);
         }
-        if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee)), 200, request);
+        if (request.method === "POST" && action === "suggestion") {
+          return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee), {
+            confirmTone: body.confirmTone === true || body.confirmTone === "true"
+          }), 200, request);
+        }
         if (request.method === "POST" && action === "complaint") return json(await desk(env).setThreadComplaint(id, body, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "repair") return json(await desk(env).createRepairFromCaller(id, body, "staff", actorName(me, body.by || body.assignee)), 200, request);
         if (request.method === "POST" && action === "delete") {

@@ -32,14 +32,25 @@ import {
 import { matchSensitiveKeywords, sensitiveCategoryLabel } from "./sensitive.js";
 import {
   BLOCKED_WORD_MAX_CHARS,
+  BLOCKED_WORD_SEED_VERSION,
+  DEFAULT_ALLOWLIST,
   DEFAULT_BLOCKED_WORDS,
   blockedWordLength,
   blockedWordsError,
   cleanBlockedWord,
   findBlockedWords,
   normalizeForMatch,
-  parseBlockedWordInput
+  parseBlockedWordInput,
+  seedsForUpgrade
 } from "./blocked-words.js";
+import {
+  TONE_CACHE_TTL_MS,
+  TONE_CHECK_TIMEOUT_MS,
+  classifyStaffTone,
+  hashText,
+  toneBlockedError,
+  toneWarnError
+} from "./tone-check.js";
 import { BUILD_VERSION } from "./version.js";
 import { normalizeNavOrder, parseStoredPrefs } from "./prefs.js";
 import {
@@ -271,10 +282,34 @@ export class Desk extends DurableObject {
       );
       this.migrateNormalThreads();
       this.migrateBlockedWords();
+      this.migrateAllowlist();
+      this.migrateToneSettings();
       this.migrateRenewals();
       this.migrateNotificationFlags();
       await this.scheduleAlarm();
     });
+  }
+
+  metaTable() {
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS desk_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    )`);
+  }
+
+  metaGet(key, fallback = "") {
+    this.metaTable();
+    const row = rows(this.ctx.storage.sql.exec("SELECT value FROM desk_meta WHERE key = ?", key))[0];
+    return row ? String(row.value) : fallback;
+  }
+
+  metaSet(key, value) {
+    this.metaTable();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO desk_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      key,
+      String(value)
+    );
   }
 
   migrateBlockedWords() {
@@ -288,9 +323,19 @@ export class Desk extends DurableObject {
       created_at INTEGER NOT NULL
     )`);
     this.ctx.storage.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS blocked_words_word ON blocked_words(word)");
-    if (existed) return;
+    this.metaTable();
+    const storedVersion = Number(this.metaGet("blocked_word_seed_version", "0")) || 0;
+    const fromVersion = existed ? (storedVersion || 1) : 0;
+    if (fromVersion >= BLOCKED_WORD_SEED_VERSION) {
+      if (!storedVersion) this.metaSet("blocked_word_seed_version", String(BLOCKED_WORD_SEED_VERSION));
+      return;
+    }
+    const existing = new Set(this.blockedWordRows().map((row) => normalizeForMatch(row.word)).filter(Boolean));
     const now = Date.now();
-    for (const word of DEFAULT_BLOCKED_WORDS) {
+    const seeds = existed ? seedsForUpgrade(fromVersion) : DEFAULT_BLOCKED_WORDS;
+    for (const word of seeds) {
+      const key = normalizeForMatch(word);
+      if (!key || existing.has(key)) continue;
       this.ctx.storage.sql.exec(
         "INSERT OR IGNORE INTO blocked_words (id, word, created_by, created_at) VALUES (?, ?, ?, ?)",
         crypto.randomUUID(),
@@ -298,7 +343,31 @@ export class Desk extends DurableObject {
         "system",
         now
       );
+      existing.add(key);
     }
+    this.metaSet("blocked_word_seed_version", String(BLOCKED_WORD_SEED_VERSION));
+  }
+
+  migrateAllowlist() {
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS blocked_allowlist (
+      id TEXT PRIMARY KEY,
+      phrase TEXT NOT NULL,
+      created_by TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`);
+    this.ctx.storage.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS blocked_allowlist_phrase ON blocked_allowlist(phrase)");
+  }
+
+  migrateToneSettings() {
+    this.metaTable();
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS tone_check_cache (
+      text_hash TEXT PRIMARY KEY,
+      verdict TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`);
+    if (!this.metaGet("tone_check_enabled")) this.metaSet("tone_check_enabled", "1");
+    if (!this.metaGet("tone_block_levels")) this.metaSet("tone_block_levels", "block");
   }
 
   async register({ username, password, displayName }) {
@@ -768,7 +837,8 @@ export class Desk extends DurableObject {
       flags: this.flags(),
       roster: publicRoster(),
       routing,
-      blockedWords: this.blockedWordList()
+      blockedWords: this.blockedWordList(),
+      blockedAllowlist: this.allowlistPhrases()
     };
   }
 
@@ -841,13 +911,162 @@ export class Desk extends DurableObject {
     return { ok: true, id: row.id, word: row.word, ...this.listBlockedWords() };
   }
 
+  allowlistRows() {
+    return rows(this.ctx.storage.sql.exec(
+      "SELECT id, phrase, created_by, created_at FROM blocked_allowlist ORDER BY created_at ASC, phrase ASC"
+    ));
+  }
+
+  allowlistPhrases() {
+    return [...DEFAULT_ALLOWLIST, ...this.allowlistRows().map((row) => row.phrase)];
+  }
+
+  listAllowlist() {
+    const items = this.allowlistRows().map((row) => ({
+      id: row.id,
+      phrase: row.phrase,
+      createdBy: row.created_by || "",
+      createdAt: row.created_at
+    }));
+    return {
+      items,
+      phrases: items.map((item) => item.phrase),
+      defaults: [...DEFAULT_ALLOWLIST],
+      count: items.length
+    };
+  }
+
+  addAllowlist(input, createdBy = "") {
+    const incoming = parseBlockedWordInput(input);
+    if (!incoming.length) throw Object.assign(new Error("請輸入要新增的放行詞"), { status: 400 });
+    const existing = new Set([
+      ...DEFAULT_ALLOWLIST.map((item) => normalizeForMatch(item)),
+      ...this.allowlistRows().map((row) => normalizeForMatch(row.phrase))
+    ].filter(Boolean));
+    const added = [];
+    const skipped = [];
+    const now = Date.now();
+    const actor = String(createdBy || "").trim() || "admin";
+    for (const raw of incoming) {
+      const phrase = cleanBlockedWord(raw);
+      if (!phrase) continue;
+      if (blockedWordLength(phrase) > BLOCKED_WORD_MAX_CHARS) {
+        throw Object.assign(new Error("每個放行詞最多 50 個字"), { status: 400 });
+      }
+      const key = normalizeForMatch(phrase);
+      if (!key) throw Object.assign(new Error("放行詞不能只有空白或標點"), { status: 400 });
+      if (existing.has(key)) {
+        skipped.push(phrase);
+        continue;
+      }
+      const id = crypto.randomUUID();
+      this.ctx.storage.sql.exec(
+        "INSERT INTO blocked_allowlist (id, phrase, created_by, created_at) VALUES (?, ?, ?, ?)",
+        id,
+        phrase,
+        actor,
+        now
+      );
+      existing.add(key);
+      added.push({ id, phrase, createdBy: actor, createdAt: now });
+    }
+    if (!added.length && !skipped.length) throw Object.assign(new Error("請輸入要新增的放行詞"), { status: 400 });
+    return { ok: true, added, skipped, ...this.listAllowlist() };
+  }
+
+  deleteAllowlist(idOrPhrase) {
+    const key = String(idOrPhrase || "").trim();
+    if (!key) throw Object.assign(new Error("缺少要刪除的放行詞"), { status: 400 });
+    const row = rows(this.ctx.storage.sql.exec(
+      "SELECT id, phrase FROM blocked_allowlist WHERE id = ? OR phrase = ?",
+      key,
+      key
+    ))[0];
+    if (!row) throw Object.assign(new Error("找不到這個放行詞"), { status: 404 });
+    this.ctx.storage.sql.exec("DELETE FROM blocked_allowlist WHERE id = ?", row.id);
+    return { ok: true, id: row.id, phrase: row.phrase, ...this.listAllowlist() };
+  }
+
+  toneSettings() {
+    const enabled = this.metaGet("tone_check_enabled", "1") !== "0";
+    const levels = this.metaGet("tone_block_levels", "block")
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item === "block" || item === "warn");
+    return {
+      enabled,
+      blockLevels: levels.length ? levels : ["block"]
+    };
+  }
+
+  setToneSettings(patch = {}) {
+    const current = this.toneSettings();
+    const enabled = patch.enabled === undefined ? current.enabled : Boolean(patch.enabled);
+    let levels = current.blockLevels;
+    if (Array.isArray(patch.blockLevels) || typeof patch.blockLevels === "string") {
+      const raw = Array.isArray(patch.blockLevels) ? patch.blockLevels : String(patch.blockLevels).split(",");
+      levels = raw.map((item) => String(item || "").trim()).filter((item) => item === "block" || item === "warn");
+      if (!levels.length) levels = ["block"];
+    }
+    this.metaSet("tone_check_enabled", enabled ? "1" : "0");
+    this.metaSet("tone_block_levels", levels.join(","));
+    return this.toneSettings();
+  }
+
   matchStaffBlockedWords(text) {
-    return findBlockedWords(text, this.blockedWordList());
+    return findBlockedWords(text, this.blockedWordList(), this.allowlistPhrases());
   }
 
   assertStaffTextAllowed(text) {
     const words = this.matchStaffBlockedWords(text);
     if (words.length) throw blockedWordsError(words);
+  }
+
+  cachedTone(textHash) {
+    const row = rows(this.ctx.storage.sql.exec(
+      "SELECT verdict, reason, created_at FROM tone_check_cache WHERE text_hash = ?",
+      textHash
+    ))[0];
+    if (!row) return null;
+    if (Date.now() - Number(row.created_at) > TONE_CACHE_TTL_MS) {
+      this.ctx.storage.sql.exec("DELETE FROM tone_check_cache WHERE text_hash = ?", textHash);
+      return null;
+    }
+    return { verdict: row.verdict, reason: row.reason };
+  }
+
+  storeTone(textHash, verdict, reason) {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO tone_check_cache (text_hash, verdict, reason, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(text_hash) DO UPDATE SET verdict = excluded.verdict, reason = excluded.reason, created_at = excluded.created_at",
+      textHash,
+      verdict,
+      reason,
+      Date.now()
+    );
+  }
+
+  async assertStaffToneAllowed(text, extra = {}) {
+    const body = String(text || "").trim();
+    if (!body) return;
+    const settings = this.toneSettings();
+    if (!settings.enabled) return;
+    const textHash = await hashText(body);
+    let result = this.cachedTone(textHash);
+    if (!result) {
+      const timeoutMs = Number(this.env.TONE_CHECK_TIMEOUT_MS) || TONE_CHECK_TIMEOUT_MS;
+      result = await classifyStaffTone(this.env.AI, body, timeoutMs);
+      if (!result.skipped) this.storeTone(textHash, result.verdict, result.reason);
+    }
+    if (!result || result.verdict === "ok" || result.skipped) return;
+    const levels = new Set(settings.blockLevels);
+    if (result.verdict === "block" && levels.has("block")) throw toneBlockedError(result.reason);
+    if (result.verdict === "warn" && levels.has("warn")) throw toneBlockedError(result.reason);
+    if (result.verdict === "warn" && extra.confirmTone !== true && extra.confirmTone !== "true") {
+      throw toneWarnError(result.reason);
+    }
+    if (result.verdict === "block" && !levels.has("block") && extra.confirmTone !== true && extra.confirmTone !== "true") {
+      throw toneWarnError(result.reason);
+    }
   }
 
   inboxView(scope, user, view = "") {
@@ -912,6 +1131,7 @@ export class Desk extends DurableObject {
     const attachmentId = String(extra.attachmentId || extra.attachment_id || "").trim();
     if (!body && !attachmentId) throw Object.assign(new Error("請輸入回覆內容或選擇要傳送的檔案"), { status: 400 });
     this.assertStaffTextAllowed(body);
+    await this.assertStaffToneAllowed(body, extra);
     const thread = this.thread(id);
     const name = cleanLabel(assignee) || "客服";
     const now = Date.now();
@@ -1096,10 +1316,10 @@ export class Desk extends DurableObject {
     return { ok: true };
   }
 
-  async sendSuggestion(id, assignee) {
+  async sendSuggestion(id, assignee, extra = {}) {
     const thread = this.thread(id);
     if (!thread.suggested_reply) throw Object.assign(new Error("目前沒有可送出的 AI 草稿"), { status: 400 });
-    return this.reply(id, thread.suggested_reply, assignee);
+    return this.reply(id, thread.suggested_reply, assignee, extra);
   }
 
   async ingestLine(payload) {
