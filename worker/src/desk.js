@@ -40,6 +40,7 @@ import {
   parseBlockedWordInput
 } from "./blocked-words.js";
 import { BUILD_VERSION } from "./version.js";
+import { normalizeNavOrder, parseStoredPrefs } from "./prefs.js";
 
 const HANDOFF = /轉人工|找客服|真人客服|客服人員|我要客訴|我要投訴/;
 const REGIONS = ["未分區", "北區", "中區", "南區"];
@@ -238,6 +239,11 @@ export class Desk extends DurableObject {
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS staff_roster (
         username TEXT PRIMARY KEY,
         specialist TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      )`);
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS user_prefs (
+        username TEXT PRIMARY KEY,
+        prefs_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       )`);
       // Threads already in human handling get a fresh 30-minute window from this start,
@@ -549,8 +555,34 @@ export class Desk extends DurableObject {
     if (!user) throw Object.assign(new Error("找不到這個帳號"), { status: 404 });
     this.ctx.storage.sql.exec("DELETE FROM sessions WHERE username = ?", name);
     this.ctx.storage.sql.exec("DELETE FROM staff_roster WHERE username = ?", name);
+    this.ctx.storage.sql.exec("DELETE FROM user_prefs WHERE username = ?", name);
     this.ctx.storage.sql.exec("DELETE FROM users WHERE username = ?", name);
     return { ok: true, username: name };
+  }
+
+  getUserPrefs(username) {
+    const name = String(username || "");
+    const row = rows(this.ctx.storage.sql.exec(
+      "SELECT prefs_json, updated_at FROM user_prefs WHERE username = ?",
+      name
+    ))[0];
+    if (!row) return { navOrder: [], updatedAt: null };
+    return { ...parseStoredPrefs(row.prefs_json), updatedAt: row.updated_at };
+  }
+
+  setUserPrefs(username, body) {
+    const name = String(username || "");
+    if (!name) throw Object.assign(new Error("找不到這個帳號"), { status: 400 });
+    const navOrder = normalizeNavOrder(body?.navOrder);
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO user_prefs (username, prefs_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(username) DO UPDATE SET prefs_json = excluded.prefs_json, updated_at = excluded.updated_at`,
+      name,
+      JSON.stringify({ navOrder }),
+      now
+    );
+    return { navOrder, updatedAt: now };
   }
 
   flags() {
