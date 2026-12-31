@@ -460,7 +460,7 @@ async function loadUsers() {
       </select></td>
       <td class="county-cell-td">${countyCellHtml(u)}</td>
       <td>${esc(USER_STATUS[u.status] || u.status)}</td>
-      <td>${esc(new Date(u.createdAt).toLocaleString("zh-TW", { hour12: false }))}</td>
+      <td>${esc(formatDeskDateTime(u.createdAt))}</td>
       <td><div class="row-actions">
         ${u.status !== "approved" ? `<button class="btn primary btn-sm" type="button" data-user="${esc(u.username)}" data-action="approve">核准</button>` : ""}
         ${u.status !== "disabled" ? `<button class="btn ghost btn-sm" type="button" data-user="${esc(u.username)}" data-action="disable">停用</button>` : ""}
@@ -634,8 +634,40 @@ async function saveToneSettings() {
   }
 }
 
+const DESK_TIME_ZONE = "Asia/Taipei";
+const deskDateTimeFormat = new Intl.DateTimeFormat("en-US", {
+  timeZone: DESK_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23"
+});
+
+function deskDateParts(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  const bag = {};
+  for (const part of deskDateTimeFormat.formatToParts(date)) {
+    if (part.type !== "literal") bag[part.type] = part.value;
+  }
+  if (bag.hour === "24") bag.hour = "00";
+  return bag;
+}
+
+function formatDeskDateTime(at, now = Date.now()) {
+  if (at == null || at === "") return "—";
+  const parts = deskDateParts(at);
+  if (!parts) return "—";
+  const clockText = `${parts.hour}:${parts.minute}`;
+  const current = deskDateParts(now);
+  if (current && parts.year === current.year) return `${parts.month}/${parts.day} ${clockText}`;
+  return `${parts.year}/${parts.month}/${parts.day} ${clockText}`;
+}
+
 function clock(at) {
-  return new Date(at).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return formatDeskDateTime(at);
 }
 
 function visual(thread) {
@@ -790,7 +822,7 @@ function renderList() {
       <div class="message-snippet">${esc(previewText(thread.lastText))}</div>
       <div class="message-routing">
         <span>負責人員：<b>${esc(thread.assignee || "尚未指定")}</b></span>
-        ${showClock ? `<span>時間：<b>${clock(thread.lastAt)}</b></span>` : "<span></span>"}
+        ${showClock ? `<span class="message-time">時間：<b>${clock(thread.lastAt)}</b></span>` : "<span></span>"}
         <span>身分：<b>${esc(thread.audience || "未綁定")}</b></span>
         <span>${thread.unread ? "有未讀訊息" : "已讀"}</span>
       </div>
@@ -2337,8 +2369,7 @@ function levelBadge(level) {
 }
 
 function dateTime(at) {
-  if (!at) return "—";
-  return new Date(at).toLocaleString("zh-TW", { hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return formatDeskDateTime(at);
 }
 
 const REPLY_DEADLINE_MS = 2 * 60 * 60 * 1000;
