@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "2026-12-31.6";
+const FRONTEND_VERSION = "2026-12-31.7";
 const PRODUCTION_API = "https://skyfun-cs-desk.jeff54317.workers.dev";
 const PRODUCTION_WORKER_HOST = "skyfun-cs-desk.jeff54317.workers.dev";
 

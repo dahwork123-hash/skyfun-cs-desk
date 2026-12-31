@@ -166,8 +166,15 @@
     const collapsed = readCollapse().legend;
     card.classList.toggle("is-collapsed", collapsed);
     card.style.height = "";
+    card.style.maxHeight = "";
+    card.style.overflow = "";
     card.style.removeProperty("--complaint-legend-h");
-    if (body) body.hidden = collapsed;
+    if (body) {
+      body.hidden = collapsed;
+      body.style.height = "";
+      body.style.maxHeight = "";
+      body.style.overflow = "";
+    }
     if (toggle) {
       toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
       toggle.textContent = collapsed ? "展開" : "收合";
