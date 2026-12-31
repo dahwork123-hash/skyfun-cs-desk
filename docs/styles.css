@@ -395,9 +395,9 @@ body.is-resizing .split { transition: none; }
 .message-item-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .message-item-title { font-weight: 900; }
 .message-snippet { margin: 7px 0; color: #68675f; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.message-routing { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 9px; font-size: 11px; color: #75736b; }
+.message-routing { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 9px; font-size: 11px; color: #75736b; }
 .message-routing b { color: #34352f; }
-.message-routing > span { min-width: 0; }
+.message-owner, .message-time { grid-column: 1 / -1; }
 .message-time { white-space: nowrap; }
 
 .chat { display: flex; flex-direction: column; padding: 0; overflow: hidden; }

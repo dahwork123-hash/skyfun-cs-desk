@@ -821,7 +821,7 @@ function renderList() {
       </div>
       <div class="message-snippet">${esc(previewText(thread.lastText))}</div>
       <div class="message-routing">
-        <span>負責人員：<b>${esc(thread.assignee || "尚未指定")}</b></span>
+        <span class="${showClock ? "message-owner" : ""}">負責人員：<b>${esc(thread.assignee || "尚未指定")}</b></span>
         ${showClock ? `<span class="message-time">時間：<b>${clock(thread.lastAt)}</b></span>` : "<span></span>"}
         <span>身分：<b>${esc(thread.audience || "未綁定")}</b></span>
         <span>${thread.unread ? "有未讀訊息" : "已讀"}</span>
