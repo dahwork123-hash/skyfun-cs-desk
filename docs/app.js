@@ -1,8 +1,17 @@
+const FRONTEND_VERSION = "2026-12-31.1";
+const PRODUCTION_API = "https://skyfun-cs-desk.jeff54317.workers.dev";
+const PRODUCTION_WORKER_HOST = "skyfun-cs-desk.jeff54317.workers.dev";
+
+function resolveApiBase() {
+  const host = location.hostname;
+  if (host === "localhost" || host === "127.0.0.1") return "http://127.0.0.1:8787";
+  if (host.endsWith(".workers.dev") && host !== PRODUCTION_WORKER_HOST) return location.origin;
+  return PRODUCTION_API;
+}
+
 const state = {
   token: localStorage.getItem("csToken") || "",
-  api: (location.hostname === "localhost" || location.hostname === "127.0.0.1")
-    ? "http://127.0.0.1:8787"
-    : "https://skyfun-cs-desk.jeff54317.workers.dev",
+  api: resolveApiBase(),
   scope: "公司件",
   status: "human",
   region: "all",
@@ -274,6 +283,10 @@ function statusBadge(thread) {
   return `<span class="badge ${look.badge}">${esc(look.label)}</span>`;
 }
 
+function sensitiveBadge(thread) {
+  return thread?.sensitive ? `<span class="badge b-red">敏感</span>` : "";
+}
+
 function subtitleCopy() {
   if (state.status === "human") {
     return state.scope === "業務件"
@@ -390,7 +403,7 @@ function renderList() {
     state.selectedId,
     list.map((thread) => {
       const bucket = thread.queuedAt ? Math.floor((Date.now() - thread.queuedAt) / 60000) : 0;
-      return `${thread.id}:${thread.updatedAt}:${thread.complaintLevel || ""}:${thread.unread}:${threadStatus(thread)}:${thread.accepted}:${thread.lastText}:${bucket}`;
+      return `${thread.id}:${thread.updatedAt}:${thread.complaintLevel || ""}:${thread.sensitive ? 1 : 0}:${thread.unread}:${threadStatus(thread)}:${thread.accepted}:${thread.lastText}:${bucket}`;
     }).join("|")
   ].join("~");
   if (nextSignature === listSignature) return;
@@ -405,8 +418,8 @@ function renderList() {
     return `<div class="message-item ${look.item}${thread.id === state.selectedId ? " is-selected" : ""}" data-id="${esc(thread.id)}" role="button" tabindex="0">
       <div class="message-item-top">
         <div>
-          <div class="message-item-title">${esc(thread.displayName)}${thread.unread ? " · 未讀" : ""} ${levelBadge(thread.complaintLevel)}</div>
-          <span class="route-badges"><span class="badge b-gray">${esc(countyLabel(thread))}</span><span class="badge b-gray">${esc(threadOwner(thread) || "尚未接手")}</span></span>
+          <div class="message-item-title">${esc(thread.displayName)}${thread.unread ? " · 未讀" : ""} ${levelBadge(thread.complaintLevel)} ${sensitiveBadge(thread)}</div>
+          <span class="route-badges"><span class="badge b-gray">${esc(countyLabel(thread))}</span><span class="badge b-gray">${esc(threadOwner(thread) || "尚未接手")}</span>${sensitiveBadge(thread)}</span>
         </div>
         <span class="badge ${look.badge}">${esc(look.label)}</span>
       </div>
@@ -442,7 +455,7 @@ function renderChat() {
     return;
   }
   const look = visual(thread);
-  $("chatTitle").innerHTML = `${esc(thread.displayName)}｜${esc(countyLabel(thread))} ${levelBadge(thread.complaintLevel)}`;
+  $("chatTitle").innerHTML = `${esc(thread.displayName)}｜${esc(countyLabel(thread))} ${levelBadge(thread.complaintLevel)} ${sensitiveBadge(thread)}`;
   $("chatMeta").textContent = threadOwner(thread) ? `負責人員：${threadOwner(thread)}` : "公司回覆會從這裡送到官方帳號";
   $("chatStatus").className = `badge ${look.badge}`;
   $("chatStatus").textContent = look.label;
@@ -558,7 +571,7 @@ function renderDetail(thread) {
       </dl>
     </div>
     <div class="card">
-      <div class="section-title"><h3>客戶與案件資訊</h3>${statusBadge(thread)}</div>
+      <div class="section-title"><h3>客戶與案件資訊</h3><span class="route-badges">${statusBadge(thread)}${sensitiveBadge(thread)}</span></div>
       <div class="detail-fields">
         <label class="field">縣市<select data-meta="county" aria-label="縣市">${["公共區", ...(state.roster.counties || [])].map((item) => `<option value="${item === "公共區" ? "" : esc(item)}" ${(item === "公共區" ? !thread.county : item === thread.county) ? "selected" : ""}>${esc(item)}</option>`).join("")}</select></label>
         <label class="field">服務區域<select data-meta="region">${options(["未分區", "北區", "中區", "南區"], thread.region)}</select></label>
@@ -586,6 +599,11 @@ function renderDetail(thread) {
     <div class="card tag-push-card">
       <div class="section-title"><h3>標籤與推播控制</h3></div>
       <div class="message-detail-block">回覆只會從這個平台送到官方帳號。接手後 AI 會停止自動回覆。</div>
+      <label class="sensitive-toggle">
+        <input type="checkbox" id="sensitiveToggle" ${thread.sensitive ? "checked" : ""}>
+        敏感案件
+      </label>
+      ${thread.sensitive ? `<div class="sensitive-hint">敏感案件：不會自動交回 AI</div>` : ""}
       <div class="detail-actions">
         <button class="btn ghost" id="release" type="button">交回 AI</button>
         <button class="btn primary" id="takeover" type="button" ${thread.accepted ? "disabled" : ""}>立即接手</button>
@@ -752,9 +770,22 @@ async function openThread(id, resetDraft) {
 }
 
 async function act(path, body) {
-  await api(path, { method: "POST", body: JSON.stringify(body || {}) });
+  const data = await api(path, { method: "POST", body: JSON.stringify(body || {}) });
   await refresh();
   if (state.selectedId) await openThread(state.selectedId, false);
+  return data;
+}
+
+async function checkVersionMatch() {
+  try {
+    const health = await api("/api/health");
+    const backend = String(health.version || "");
+    if (backend && backend !== FRONTEND_VERSION && state.user?.role === "admin") {
+      toast(`前後端版本不一致：前端 ${FRONTEND_VERSION}，後端 ${backend}`);
+    }
+  } catch {
+    // Health is advisory; a failed check should not block the desk.
+  }
 }
 
 function settingsHtml() {
@@ -796,6 +827,7 @@ $("loginForm").addEventListener("submit", async (event) => {
     state.viewReady = false;
     await refresh();
     renderChat();
+    checkVersionMatch();
   } catch (error) {
     $("loginError").textContent = error.message;
   }
@@ -1482,6 +1514,15 @@ $("messages").addEventListener("click", async (event) => {
 });
 
 $("detail").addEventListener("change", async (event) => {
+  if (event.target.id === "sensitiveToggle" && state.selectedId) {
+    try {
+      await act(`/api/threads/${encodeURIComponent(state.selectedId)}/sensitive`, { sensitive: event.target.checked });
+      toast(event.target.checked ? "已標記為敏感案件" : "已取消敏感標記");
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
   const select = event.target.closest("[data-meta]");
   if (!select || !state.selectedId) return;
   try {
@@ -1500,8 +1541,12 @@ $("detail").addEventListener("click", async (event) => {
   }
   if (!path) return;
   try {
-    await act(`/api/threads/${encodeURIComponent(state.selectedId)}/${path}`, { assignee: agentName() });
-    toast("對話狀態已更新");
+    const result = await act(`/api/threads/${encodeURIComponent(state.selectedId)}/${path}`, { assignee: agentName() });
+    if (path === "takeover") {
+      toast(result?.message || (result?.alreadyClaimed ? `已由${result.claimedBy}接手` : "已接手，AI 停止自動回覆"));
+    } else {
+      toast(result?.message || "已交回 AI");
+    }
   } catch (error) {
     toast(error.message);
   }
@@ -1611,7 +1656,10 @@ setInterval(() => { if (state.token) refresh().catch(() => {}); }, 3000);
 
 if (state.token) {
   showApp();
-  refresh().then(renderChat).catch((error) => showLogin(error.message));
+  refresh().then(() => {
+    renderChat();
+    checkVersionMatch();
+  }).catch((error) => showLogin(error.message));
 } else {
   showLogin();
   renderList();
@@ -2068,7 +2116,8 @@ function notifyKindLabel(kind) {
     duplicate: "重複案件",
     missing_document: "缺件",
     failure: "失敗",
-    info: "通知"
+    info: "通知",
+    overdue: "逾時未處理"
   }[kind] || "通知";
 }
 
