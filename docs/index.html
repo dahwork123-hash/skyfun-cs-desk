@@ -173,7 +173,7 @@
                     <th>備註</th>
                   </tr>
                 </thead>
-                <tbody id="collectionBody"></tbody>
+                <tbody id="collectionBody"><tr><td colspan="12">催收資料改為登入後由後端提供（建置中）</td></tr></tbody>
               </table>
             </div>
             <div class="collection-pager" id="collectionPager"></div>
@@ -183,7 +183,7 @@
           <div class="page-header">
             <div>
               <h2 id="page-title">訊息中心</h2>
-              <div class="sub" id="subtitle">房東、房客與新客戶的公司件轉人工對話；所有客服皆可看到，並依區域分流回應</div>
+              <div class="sub" id="subtitle">房東、房客與新客戶的公司件轉人工對話；依角色與負責區域分流回應</div>
             </div>
             <div class="message-legend">
               <span><i class="legend-dot dot-human"></i>轉人工中</span>
@@ -194,6 +194,7 @@
             <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
             <span class="badge b-gray" id="liveBadge">等待連線</span>
           </div>
+          <div class="scope-hint" id="scopeHint" hidden></div>
           <div class="routing-rule" aria-label="等待規則">
             <span class="rule-chip"><i class="rule-swatch swatch-normal"></i>0–2 分鐘：等待接案</span>
             <span class="rule-chip"><i class="rule-swatch swatch-yellow"></i>3 分鐘：再次提醒</span>
@@ -262,7 +263,7 @@
           <div class="page-header">
             <div>
               <h2>角色與帳號管理</h2>
-              <div class="sub">核准新註冊的帳號，修改姓名，或停用、刪除帳號。只有管理員看得到這一頁。</div>
+              <div class="sub">核准新註冊的帳號，設定區域客服、區域主管或管理員，並指定主管縣市。只有管理員看得到這一頁。</div>
             </div>
             <button class="btn ghost" id="reloadUsers" type="button">重新整理</button>
           </div>

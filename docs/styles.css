@@ -225,6 +225,7 @@ button:active { transform: scale(.96); }
 .empty strong, .message-list-empty strong, .message-chat-empty strong { display: block; color: var(--text); font-size: 16px; margin: 10px 0; }
 .empty .btn { margin-top: 8px; }
 
+.scope-hint { margin: 0 0 12px; padding: 10px 13px; border-radius: 11px; background: #fff4d6; color: #7a5410; font-size: 13px; font-weight: 700; }
 .routing-rule { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 .rule-chip {
   display: flex;
@@ -403,7 +404,8 @@ button:active { transform: scale(.96); }
 }
 
 .account-table-wrap { overflow: auto; padding: 6px 8px 12px; }
-.account-table { width: 100%; border-collapse: collapse; min-width: 760px; }
+.account-table { width: 100%; border-collapse: collapse; min-width: 1080px; }
+.account-table select.county-multi { min-width: 140px; min-height: 72px; }
 .account-table th, .account-table td { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: 13px; white-space: nowrap; }
 .name-edit { display: flex; align-items: center; gap: 6px; }
 .name-input { width: 9em; min-width: 7em; padding: 6px 8px; }

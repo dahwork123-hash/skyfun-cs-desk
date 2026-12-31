@@ -14,13 +14,19 @@ import {
   sizeLimitMessage
 } from "./outbound.js";
 import {
+  ACCOUNT_ROLES,
+  canReassignThreads,
   countiesForSpecialist,
+  filterThreadsForAccess,
   filterThreadsForView,
   isRosterCounty,
+  normalizeAccountRole,
   parseCounty,
+  parseCountyList,
   publicRoster,
   resolveStaffRegion,
-  specialistByName
+  specialistByName,
+  threadAllowed
 } from "./roster.js";
 import { matchSensitiveKeywords, sensitiveCategoryLabel } from "./sensitive.js";
 import {
@@ -71,6 +77,7 @@ export class Desk extends DurableObject {
       const sessionCols = this.ctx.storage.sql.exec("PRAGMA table_info(sessions)").toArray().map((c) => c.name);
       if (!sessionCols.includes("username")) this.ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN username TEXT NOT NULL DEFAULT ''");
       if (!sessionCols.includes("role")) this.ctx.storage.sql.exec("ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT ''");
+      this.migrateAccountRoles();
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS login_attempts (
         ip TEXT PRIMARY KEY,
         fails INTEGER NOT NULL,
@@ -284,7 +291,7 @@ export class Desk extends DurableObject {
     const hash = await pbkdf2(pass, salt, PBKDF2_ITERATIONS);
     const now = Date.now();
     this.ctx.storage.sql.exec(
-      "INSERT INTO users (username, display_name, salt, hash, iterations, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+      "INSERT INTO users (username, display_name, salt, hash, iterations, status, role, supervisor_counties, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', 'staff', '[]', ?, ?)",
       name,
       cleanLabel(displayName),
       toHex(salt),
@@ -310,18 +317,27 @@ export class Desk extends DurableObject {
     if (!timingSafeHexEqual(toHex(hash), user.hash)) return { ok: false, reason: "invalid" };
     if (user.status === "pending") return { ok: false, reason: "pending" };
     if (user.status !== "approved") return { ok: false, reason: "disabled" };
-    return { ok: true, role: "user", username: user.username };
+    return { ok: true, role: normalizeAccountRole(user.role), username: user.username };
   }
 
   listUsers() {
     return rows(this.ctx.storage.sql.exec(
-      "SELECT username, display_name, status, created_at, updated_at FROM users ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, created_at DESC"
+      "SELECT username, display_name, status, role, supervisor_counties, created_at, updated_at FROM users ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, created_at DESC"
     )).map((u) => {
-      const routing = this.routingFor({ username: u.username, displayName: u.display_name || "", role: "user" });
+      const role = normalizeAccountRole(u.role);
+      const supervisorCounties = parseCountyList(u.supervisor_counties);
+      const routing = this.routingFor({
+        username: u.username,
+        displayName: u.display_name || "",
+        role,
+        supervisorCounties
+      });
       return {
         username: u.username,
         displayName: u.display_name || "",
         status: u.status,
+        role,
+        supervisorCounties,
         specialist: routing.assignedSpecialist || "",
         resolvedSpecialist: routing.specialist || "",
         counties: routing.counties,
@@ -329,6 +345,40 @@ export class Desk extends DurableObject {
         updatedAt: u.updated_at
       };
     });
+  }
+
+  listAssignees() {
+    return rows(this.ctx.storage.sql.exec(
+      "SELECT username, display_name, role FROM users WHERE status = 'approved' ORDER BY display_name ASC, username ASC"
+    )).map((u) => ({
+      username: u.username,
+      displayName: u.display_name || u.username,
+      role: normalizeAccountRole(u.role)
+    }));
+  }
+
+  setUserRole(username, role, supervisorCounties) {
+    const name = String(username || "").trim();
+    const user = rows(this.ctx.storage.sql.exec("SELECT username, role FROM users WHERE username = ?", name))[0];
+    if (!user) throw Object.assign(new Error("找不到這個帳號"), { status: 404 });
+    const nextRole = String(role || "").trim();
+    if (!ACCOUNT_ROLES.includes(nextRole)) {
+      throw Object.assign(new Error("角色只能是區域客服、區域主管或管理員"), { status: 400 });
+    }
+    const counties = nextRole === "supervisor" ? parseCountyList(supervisorCounties) : [];
+    this.ctx.storage.sql.exec(
+      "UPDATE users SET role = ?, supervisor_counties = ?, updated_at = ? WHERE username = ?",
+      nextRole,
+      JSON.stringify(counties),
+      Date.now(),
+      name
+    );
+    return {
+      ok: true,
+      username: name,
+      role: nextRole,
+      supervisorCounties: counties
+    };
   }
 
   setUserDisplayName(username, name) {
@@ -345,7 +395,13 @@ export class Desk extends DurableObject {
       account
     );
     // Keep a manual 負責專員 assignment. Auto-match by name only when it is still 未指定.
-    const routing = this.routingFor({ username: account, displayName, role: "user" });
+    const stored = rows(this.ctx.storage.sql.exec("SELECT role, supervisor_counties FROM users WHERE username = ?", account))[0];
+    const routing = this.routingFor({
+      username: account,
+      displayName,
+      role: normalizeAccountRole(stored?.role),
+      supervisorCounties: parseCountyList(stored?.supervisor_counties)
+    });
     return {
       ok: true,
       username: account,
@@ -379,9 +435,98 @@ export class Desk extends DurableObject {
   }
 
   routingFor(user) {
-    const assigned = user?.role === "admin" ? "" : this.assignedSpecialist(user?.username);
+    const role = user?.username === "admin" ? "admin" : normalizeAccountRole(user?.role);
+    if (role === "admin") {
+      return {
+        specialist: "",
+        counties: [],
+        onRoster: false,
+        defaultView: "all",
+        assignedSpecialist: "",
+        supervisorCounties: [],
+        unmapped: false,
+        unrestricted: true,
+        role: "admin",
+        canReassign: true
+      };
+    }
+    if (role === "supervisor") {
+      const counties = parseCountyList(user?.supervisorCounties);
+      return {
+        specialist: "",
+        counties,
+        onRoster: counties.length > 0,
+        defaultView: counties.length ? "mine" : "all",
+        assignedSpecialist: this.assignedSpecialist(user?.username),
+        supervisorCounties: counties,
+        unmapped: counties.length === 0,
+        unrestricted: false,
+        role: "supervisor",
+        canReassign: true
+      };
+    }
+    const assigned = this.assignedSpecialist(user?.username);
     const resolved = resolveStaffRegion(user, assigned);
-    return { ...resolved, assignedSpecialist: assigned };
+    return {
+      ...resolved,
+      assignedSpecialist: assigned,
+      supervisorCounties: [],
+      unmapped: !resolved.onRoster,
+      unrestricted: false,
+      role: "staff",
+      canReassign: false
+    };
+  }
+
+  canAccessThread(thread, user) {
+    if (!user) return true;
+    const routing = user.routing || this.routingFor(user);
+    return threadAllowed(thread, user, routing);
+  }
+
+  assertThreadAccess(id, user) {
+    const thread = this.thread(id);
+    if (!this.canAccessThread(thread, user)) {
+      throw Object.assign(new Error("沒有權限查看這個案件"), { status: 403 });
+    }
+    return thread;
+  }
+
+  assertRepairAccess(id, user) {
+    const row = rows(this.ctx.storage.sql.exec("SELECT id, thread_id FROM repairs WHERE id = ?", String(id)))[0];
+    if (!row) throw Object.assign(new Error("找不到這筆修繕紀錄"), { status: 404 });
+    this.assertThreadAccess(row.thread_id, user);
+    return row;
+  }
+
+  assertComplaintAccess(id, user) {
+    const row = rows(this.ctx.storage.sql.exec("SELECT id, thread_id FROM complaints WHERE id = ?", String(id)))[0];
+    if (!row) throw Object.assign(new Error("找不到這筆客訴紀錄"), { status: 404 });
+    this.assertThreadAccess(row.thread_id, user);
+    return row;
+  }
+
+  assertMediaAccess(id, user) {
+    const media = this.getMedia(id);
+    if (!media) throw Object.assign(new Error("找不到這張圖片"), { status: 404 });
+    this.assertThreadAccess(media.threadId, user);
+    return media;
+  }
+
+  assertOutboundAccess(fileId, user) {
+    const file = this.outboundFile(fileId);
+    this.assertThreadAccess(file.thread_id, user);
+    return file;
+  }
+
+  visibleThreadIds(user) {
+    if (!user || normalizeAccountRole(user.role) === "admin" || user.username === "admin") return null;
+    const routing = user.routing || this.routingFor(user);
+    const ids = new Set();
+    for (const thread of rows(this.ctx.storage.sql.exec("SELECT * FROM threads"))) {
+      if (threadAllowed(thread, user, routing)) ids.add(thread.id);
+    }
+    return ids;
   }
 
   rosterInfo(user) {
@@ -487,22 +632,42 @@ export class Desk extends DurableObject {
       this.ctx.storage.sql.exec("DELETE FROM sessions WHERE token = ?", token);
       return null;
     }
-    if (row.role === "admin") {
-      const admin = { username: row.username, role: "admin", displayName: "管理員" };
-      return { ...admin, routing: this.routingFor(admin) };
+    if (row.username === "admin") {
+      const admin = { username: "admin", role: "admin", displayName: "管理員", supervisorCounties: [] };
+      return { ...admin, routing: this.routingFor(admin), canReassign: true };
     }
-    const user = rows(this.ctx.storage.sql.exec("SELECT display_name, status FROM users WHERE username = ?", row.username))[0];
+    const user = rows(this.ctx.storage.sql.exec(
+      "SELECT display_name, status, role, supervisor_counties FROM users WHERE username = ?",
+      row.username
+    ))[0];
     if (!user || user.status !== "approved") {
       this.ctx.storage.sql.exec("DELETE FROM sessions WHERE token = ?", token);
       return null;
     }
-    const sessionUser = { username: row.username, role: "user", displayName: user.display_name || row.username };
-    return { ...sessionUser, routing: this.routingFor(sessionUser) };
+    const sessionUser = {
+      username: row.username,
+      role: normalizeAccountRole(user.role),
+      displayName: user.display_name || row.username,
+      supervisorCounties: parseCountyList(user.supervisor_counties)
+    };
+    return {
+      ...sessionUser,
+      routing: this.routingFor(sessionUser),
+      canReassign: canReassignThreads(sessionUser)
+    };
   }
 
   logout(token) {
     if (token) this.ctx.storage.sql.exec("DELETE FROM sessions WHERE token = ?", token);
     return { ok: true };
+  }
+
+  migrateAccountRoles() {
+    const userCols = this.ctx.storage.sql.exec("PRAGMA table_info(users)").toArray().map((c) => c.name);
+    if (!userCols.includes("role")) this.ctx.storage.sql.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'staff'");
+    if (!userCols.includes("supervisor_counties")) this.ctx.storage.sql.exec("ALTER TABLE users ADD COLUMN supervisor_counties TEXT NOT NULL DEFAULT '[]'");
+    this.ctx.storage.sql.exec("UPDATE users SET role = 'staff' WHERE role IS NULL OR role = '' OR role = 'user'");
+    this.ctx.storage.sql.exec("UPDATE users SET supervisor_counties = '[]' WHERE supervisor_counties IS NULL OR supervisor_counties = ''");
   }
 
   migrateNormalThreads() {
@@ -521,14 +686,15 @@ export class Desk extends DurableObject {
     const chosen = SCOPES.includes(scope) ? scope : "公司件";
     const levels = this.openComplaintLevels();
     const routing = user ? this.routingFor(user) : resolveStaffRegion(null);
-    const threads = rows(this.ctx.storage.sql.exec(
-      "SELECT * FROM threads WHERE scope = ? ORDER BY last_at DESC LIMIT 300",
+    const scopedThreads = rows(this.ctx.storage.sql.exec(
+      "SELECT * FROM threads WHERE scope = ? ORDER BY last_at DESC",
       chosen
     )).map((thread) => ({
       ...publicThread(thread),
       complaintLevel: levels[thread.id] || "",
       sensitive: this.threadIsSensitive(thread)
     }));
+    const threads = filterThreadsForAccess(scopedThreads, user, routing).slice(0, 300);
     const chosenView = view || routing.defaultView || "all";
     const visible = filterThreadsForView(threads, chosenView, routing, user);
     const counts = { human: 0, ai: 0, normal: 0 };
@@ -537,8 +703,9 @@ export class Desk extends DurableObject {
       counts[status] += 1;
     }
     const unread = { 公司件: 0, 業務件: 0 };
-    for (const row of rows(this.ctx.storage.sql.exec("SELECT scope, SUM(unread) AS unread FROM threads GROUP BY scope"))) {
-      unread[row.scope] = Number(row.unread) || 0;
+    for (const row of rows(this.ctx.storage.sql.exec("SELECT * FROM threads"))) {
+      if (user && !threadAllowed(row, user, routing)) continue;
+      unread[row.scope] = (unread[row.scope] || 0) + (Number(row.unread) || 0);
     }
     return {
       scope: chosen,
@@ -826,6 +993,38 @@ export class Desk extends DurableObject {
   async markNormal(id) {
     // 一般對話已停用：舊入口改成交回 AI，避免再寫入 normal。
     return this.release(id);
+  }
+
+  async reassignThread(id, targetUsername, actor = "") {
+    const thread = this.thread(id);
+    const username = String(targetUsername || "").trim();
+    const target = rows(this.ctx.storage.sql.exec(
+      "SELECT username, display_name, status, role FROM users WHERE username = ?",
+      username
+    ))[0];
+    if (!target || target.status !== "approved") {
+      throw Object.assign(new Error("找不到可轉派的帳號"), { status: 404 });
+    }
+    const role = normalizeAccountRole(target.role);
+    if (role !== "staff" && role !== "supervisor") {
+      throw Object.assign(new Error("只能轉派給區域客服或區域主管"), { status: 400 });
+    }
+    const label = cleanLabel(target.display_name) || target.username;
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE threads SET status = 'human', accepted = 1, ai_enabled = 0, ai_deadline = NULL,
+        assignee = ?, claimed_by = ?, queued_at = COALESCE(queued_at, ?), updated_at = ? WHERE id = ?`,
+      label,
+      label,
+      now,
+      now,
+      id
+    );
+    const who = cleanLabel(actor) || "主管";
+    this.addMessage(id, "system", "", `${who} 已將對話轉派給 ${label}`, now);
+    this.armHumanIdle(id, now, false);
+    await this.scheduleAlarm();
+    return { ok: true, threadId: thread.id, claimedBy: label, assignee: label, username: target.username };
   }
 
   updateMeta(id, patch) {
@@ -1275,15 +1474,19 @@ export class Desk extends DurableObject {
     const sql = "SELECT * FROM complaints " + (where.length ? "WHERE " + where.join(" AND ") : "") +
       " ORDER BY CASE status WHEN '待處理' THEN 0 WHEN '處理中' THEN 1 ELSE 2 END," +
       " CASE level WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 ELSE 3 END, updated_at DESC LIMIT 500";
-    const complaints = rows(this.ctx.storage.sql.exec(sql, ...args)).map(publicComplaint);
+    const allowed = this.visibleThreadIds(filters.user);
+    const complaints = rows(this.ctx.storage.sql.exec(sql, ...args))
+      .map(publicComplaint)
+      .filter((item) => !allowed || allowed.has(item.threadId));
     const counts = { S: 0, A: 0, B: 0, C: 0, open: 0 };
     const scoped = SCOPES.includes(filters.scope);
     for (const row of rows(this.ctx.storage.sql.exec(
-      "SELECT level, COUNT(*) AS n FROM complaints WHERE status <> '已結案'" + (scoped ? " AND scope = ?" : "") + " GROUP BY level",
+      "SELECT thread_id, level FROM complaints WHERE status <> '已結案'" + (scoped ? " AND scope = ?" : ""),
       ...(scoped ? [filters.scope] : [])
     ))) {
-      counts[row.level] = Number(row.n) || 0;
-      counts.open += Number(row.n) || 0;
+      if (allowed && !allowed.has(row.thread_id)) continue;
+      counts[row.level] = (counts[row.level] || 0) + 1;
+      counts.open += 1;
     }
     return { complaints, counts, deadlineDefaults: LEVEL_DEADLINE_HOURS };
   }
@@ -1890,15 +2093,19 @@ export class Desk extends DurableObject {
     if (filters.threadId) { where.push("thread_id = ?"); args.push(String(filters.threadId)); }
     const sql = "SELECT * FROM repairs " + (where.length ? "WHERE " + where.join(" AND ") : "") +
       " ORDER BY CASE status WHEN '待處理' THEN 0 ELSE 1 END, received_at DESC, updated_at DESC LIMIT 500";
-    const repairs = rows(this.ctx.storage.sql.exec(sql, ...args)).map((row) => this.publicRepair(row));
+    const allowed = this.visibleThreadIds(filters.user);
+    const repairs = rows(this.ctx.storage.sql.exec(sql, ...args))
+      .map((row) => this.publicRepair(row))
+      .filter((item) => !allowed || allowed.has(item.threadId));
     const counts = { 待處理: 0, 已建檔: 0, open: 0 };
     const scoped = SCOPES.includes(filters.scope);
     for (const row of rows(this.ctx.storage.sql.exec(
-      "SELECT status, COUNT(*) AS n FROM repairs" + (scoped ? " WHERE scope = ?" : "") + " GROUP BY status",
+      "SELECT thread_id, status FROM repairs" + (scoped ? " WHERE scope = ?" : ""),
       ...(scoped ? [filters.scope] : [])
     ))) {
-      counts[row.status] = Number(row.n) || 0;
-      if (row.status !== "已建檔") counts.open += Number(row.n) || 0;
+      if (allowed && !allowed.has(row.thread_id)) continue;
+      counts[row.status] = (counts[row.status] || 0) + 1;
+      if (row.status !== "已建檔") counts.open += 1;
     }
     return { repairs, counts };
   }
@@ -2022,6 +2229,17 @@ export class Desk extends DurableObject {
     );
   }
 
+  notificationVisible(row, user) {
+    if (!user) return true;
+    const threadId = String(row.thread_id || row.threadId || "");
+    if (!threadId) return true;
+    try {
+      return this.canAccessThread(this.thread(threadId), user);
+    } catch {
+      return normalizeAccountRole(user.role) === "admin" || user.username === "admin";
+    }
+  }
+
   listNotifications(username, filters = {}) {
     const user = String(username || "");
     const unreadOnly = filters.unread === true || filters.unread === "1" || filters.unread === "true";
@@ -2031,48 +2249,53 @@ export class Desk extends DurableObject {
        LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.username = ?
        ORDER BY n.created_at DESC LIMIT 300`,
       user
-    )).map((row) => this.publicNotification(row, Boolean(row.is_read)));
+    ))
+      .filter((row) => this.notificationVisible(row, filters.user))
+      .map((row) => this.publicNotification(row, Boolean(row.is_read)));
     const notifications = unreadOnly ? items.filter((item) => !item.read) : items;
-    return { notifications, unread: items.filter((item) => !item.read).length };
+    return { notifications, unread: this.notificationUnread(username, filters.user) };
   }
 
-  notificationUnread(username) {
-    const user = String(username || "");
-    const row = rows(this.ctx.storage.sql.exec(
-      `SELECT COUNT(*) AS n FROM notifications n
+  notificationUnread(username, user = null) {
+    const account = String(username || "");
+    const unread = rows(this.ctx.storage.sql.exec(
+      `SELECT n.thread_id FROM notifications n
        LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.username = ?
        WHERE r.notification_id IS NULL`,
-      user
-    ))[0];
-    return Number(row?.n) || 0;
+      account
+    )).filter((row) => this.notificationVisible(row, user));
+    return unread.length;
   }
 
-  markNotificationRead(id, username) {
-    const row = rows(this.ctx.storage.sql.exec("SELECT id FROM notifications WHERE id = ?", String(id)))[0];
+  markNotificationRead(id, username, user = null) {
+    const row = rows(this.ctx.storage.sql.exec("SELECT id, thread_id FROM notifications WHERE id = ?", String(id)))[0];
     if (!row) throw Object.assign(new Error("找不到這則通知"), { status: 404 });
+    if (!this.notificationVisible(row, user)) {
+      throw Object.assign(new Error("沒有權限查看這個案件"), { status: 403 });
+    }
     this.ctx.storage.sql.exec(
       "INSERT OR IGNORE INTO notification_reads (notification_id, username, read_at) VALUES (?, ?, ?)",
       row.id,
       String(username || ""),
       Date.now()
     );
-    return { ok: true, unread: this.notificationUnread(username) };
+    return { ok: true, unread: this.notificationUnread(username, user) };
   }
 
-  markAllNotificationsRead(username) {
-    const user = String(username || "");
+  markAllNotificationsRead(username, user = null) {
+    const account = String(username || "");
     const now = Date.now();
     const unread = rows(this.ctx.storage.sql.exec(
-      `SELECT n.id FROM notifications n
+      `SELECT n.id, n.thread_id FROM notifications n
        LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.username = ?
        WHERE r.notification_id IS NULL`,
-      user
-    ));
+      account
+    )).filter((row) => this.notificationVisible(row, user));
     for (const row of unread) {
       this.ctx.storage.sql.exec(
         "INSERT OR IGNORE INTO notification_reads (notification_id, username, read_at) VALUES (?, ?, ?)",
         row.id,
-        user,
+        account,
         now
       );
     }
