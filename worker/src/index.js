@@ -52,6 +52,29 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/me") {
         return json({ user: me }, 200, request);
       }
+      if (request.method === "GET" && url.pathname === "/api/blocked-words") {
+        return json({ words: await desk(env).blockedWordList() }, 200, request);
+      }
+      if (url.pathname === "/api/admin/blocked-words" || url.pathname.startsWith("/api/admin/blocked-words/")) {
+        if (me.role !== "admin") return json({ error: "只有管理員可以設定敏感詞" }, 403, request);
+        if (request.method === "GET" && url.pathname === "/api/admin/blocked-words") {
+          return json(await desk(env).listBlockedWords(), 200, request);
+        }
+        if (request.method === "POST" && url.pathname === "/api/admin/blocked-words") {
+          const body = await readJson(request);
+          return json(await desk(env).addBlockedWords(body.words ?? body.word ?? body.text ?? "", me.username), 200, request);
+        }
+        const blockedMatch = url.pathname.match(/^\/api\/admin\/blocked-words\/([^/]+)$/);
+        if (request.method === "DELETE" && (blockedMatch || url.pathname === "/api/admin/blocked-words")) {
+          let body = {};
+          if (!blockedMatch) {
+            try { body = await readJson(request); } catch { body = {}; }
+          }
+          const id = blockedMatch ? decodeURIComponent(blockedMatch[1]) : (body.id || body.word || url.searchParams.get("id") || url.searchParams.get("word") || "");
+          return json(await desk(env).deleteBlockedWord(id), 200, request);
+        }
+        return json({ error: "找不到這個功能" }, 404, request);
+      }
       if (url.pathname === "/api/users" || url.pathname.startsWith("/api/users/")) {
         if (me.role !== "admin") return json({ error: "只有管理員可以管理帳號" }, 403, request);
         if (request.method === "GET" && url.pathname === "/api/users") {
@@ -250,6 +273,7 @@ export default {
       return json({ error: "找不到這個功能" }, 404, request);
     } catch (error) {
       const status = error.status || 500;
+      if (error.payload) return json(error.payload, status, request);
       const message = status === 500 ? "客服平台暫時無法處理這次操作" : error.message;
       return json({ error: message }, status, request);
     }
@@ -611,7 +635,7 @@ function cors(request) {
   return {
     "Access-Control-Allow-Origin": origin || "*",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, HEAD, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
     "Access-Control-Expose-Headers": "Accept-Ranges, Content-Range, Content-Length, Content-Disposition",
     Vary: "Origin"
   };

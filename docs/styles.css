@@ -354,6 +354,10 @@ button:active { transform: scale(.96); }
 .composer-attach-meta b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-attach-meta span { color: var(--muted); font-size: 12px; }
 .composer-hint { padding: 0 14px 12px; color: var(--muted); font-size: 12px; flex: 0 0 auto; background: rgba(250, 248, 241, .98); }
+.blocked-hint { margin: 0; color: #b42318; font-size: 13px; font-weight: 800; line-height: 1.5; }
+.blocked-preview { padding: 8px 10px; border: 1px solid #f0c2bc; border-radius: 10px; background: #fff5f4; color: #7a271a; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.blocked-preview mark { background: #f8d0cb; color: #912018; padding: 0 2px; border-radius: 4px; font-weight: 800; }
+.chat-input textarea.is-blocked { border-color: #d92d20; box-shadow: 0 0 0 3px rgba(217, 45, 32, .12); }
 .bubble:has(.bubble-video), .bubble:has(.bubble-file) { width: fit-content; padding: 8px; }
 .bubble-video { display: block; width: min(360px, 78vw); max-height: 360px; border-radius: 10px; background: #1f1f1c; }
 .bubble-file { display: flex; flex-direction: column; gap: 6px; min-width: 180px; }
@@ -408,6 +412,14 @@ button:active { transform: scale(.96); }
 .account-table th { color: var(--muted); font-size: 12px; }
 .row-actions { display: flex; gap: 6px; }
 .accounts-empty { padding: 36px 16px; text-align: center; color: var(--muted); }
+.blocked-words-card { margin-top: 16px; padding: 16px; }
+.blocked-words-lead { margin: 0 0 12px; font-size: 13px; line-height: 1.55; }
+.blocked-words-add { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.blocked-words-add textarea { flex: 1 1 220px; min-height: 64px; resize: vertical; }
+.blocked-word-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.blocked-word-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px 5px 10px; border-radius: 999px; background: #f4eedc; border: 1px solid #e4d7b4; font-size: 13px; font-weight: 700; }
+.blocked-word-chip button { border: 0; background: transparent; color: #8a4b3a; font-weight: 900; cursor: pointer; padding: 0 2px; line-height: 1; }
+.blocked-words-empty { color: var(--muted); font-size: 13px; }
 
 .desk-login { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .auth-stack { width: min(460px, 100%); }
