@@ -2616,6 +2616,14 @@ function renewalCanCall(item) {
   return item.status === "pending" || item.status === "failed";
 }
 
+function renewalFailLabel(reason) {
+  return {
+    "no-answer": "無人接聽",
+    busy: "忙線中",
+    voicemail: "語音信箱"
+  }[reason] || reason || "";
+}
+
 function renderRenewals() {
   const list = state.renewals || [];
   const box = $("renewalsBoard");
@@ -2641,11 +2649,11 @@ function renewalRowHtml(item) {
     <td>${esc(item.caseId)}<small class="muted">${esc(item.role)}</small></td>
     <td>${esc(item.customerName)}</td>
     <td>${esc(item.phoneMasked || item.phone)}</td>
-    <td class="wrap">${esc(item.propertyAddress || "—")}<small class="muted">${esc(item.county || "")}</small></td>
+    <td class="wrap">${esc(item.propertyAddress || "—")}${item.county ? `<small class="muted">${esc(item.county)}</small>` : ""}</td>
     <td>${esc(item.leaseEndDate)}</td>
     <td>${esc(item.specialistName || "—")}</td>
     <td><span class="badge ${renewalStatusClass(item.status)}">${esc(RENEWAL_STATUS_LABEL[item.status] || item.status)}</span></td>
-    <td>${result ? `<span class="badge ${renewalResultClass(result)}">${esc(result)}</span>` : "—"}<div class="renewal-summary">${esc(item.summary || item.failReason || "")}</div></td>
+    <td>${result ? `<span class="badge ${renewalResultClass(result)}">${esc(result)}</span>` : "—"}<div class="renewal-summary">${esc(item.summary || renewalFailLabel(item.failReason) || "")}</div></td>
     <td><div class="renewal-actions">${renewalActionButtons(item)}</div></td>
   </tr>`;
 }
@@ -2664,7 +2672,7 @@ function renewalCardHtml(item) {
     <div>${esc(item.phoneMasked || "")} · 到期 ${esc(item.leaseEndDate)}</div>
     <div class="muted">${esc(item.propertyAddress || "—")} · ${esc(item.county || "")}</div>
     ${result ? `<span class="badge ${renewalResultClass(result)}">${esc(result)}</span>` : ""}
-    <div class="renewal-summary">${esc(item.summary || item.failReason || "")}</div>
+    <div class="renewal-summary">${esc(item.summary || renewalFailLabel(item.failReason) || "")}</div>
     <div class="renewal-actions">${renewalActionButtons(item)}</div>
   </article>`;
 }

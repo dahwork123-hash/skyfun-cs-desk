@@ -640,6 +640,8 @@ button.simple-summary-card { width: 100%; color: inherit; }
 .renewal-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 14px; }
 .renewal-table { width: 100%; border-collapse: collapse; min-width: 1080px; }
 .renewal-table th, .renewal-table td { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: 13px; vertical-align: top; }
+.renewal-table td.wrap { white-space: normal; min-width: 160px; }
+.renewal-table small.muted { display: block; margin-top: 2px; }
 .renewal-table th { color: var(--muted); font-size: 12px; }
 .renewal-cards { display: none; gap: 12px; padding: 12px; }
 .renewal-card { border: 1px solid var(--line); border-radius: 14px; padding: 14px; background: #fff; display: grid; gap: 8px; }
