@@ -7,16 +7,12 @@
     chatMin: 320
   };
   const VSPLIT_DEFAULTS = {
-    legend: 220,
     composer: 132,
-    thread: 320,
-    panels: { contract: 168, customer: 220, complaint: 188, repair: 168, tags: 168 }
+    thread: 320
   };
   const VSPLIT_LIMITS = {
-    legend: { min: 88, max: 420 },
     composer: { min: 88, max: 420 },
-    thread: { min: 140, max: 560 },
-    panel: { min: 72, max: 420 }
+    thread: { min: 140, max: 560 }
   };
   const PANEL_KEYS = {
     "媒合與合約資訊": "contract",
@@ -69,7 +65,7 @@
   }
 
   function clampV(which, value) {
-    const limit = VSPLIT_LIMITS[which] || VSPLIT_LIMITS.panel;
+    const limit = VSPLIT_LIMITS[which];
     return Math.min(limit.max, Math.max(limit.min, Math.round(value)));
   }
 
@@ -89,21 +85,22 @@
     try {
       const raw = JSON.parse(localStorage.getItem(vsplitUserKey()) || "null");
       if (!raw || typeof raw !== "object") return structuredClone(VSPLIT_DEFAULTS);
-      const panels = { ...VSPLIT_DEFAULTS.panels, ...(raw.panels && typeof raw.panels === "object" ? raw.panels : {}) };
-      for (const key of Object.keys(panels)) panels[key] = clampV("panel", Number(panels[key]) || VSPLIT_DEFAULTS.panels[key] || 168);
-      return {
-        legend: clampV("legend", Number(raw.legend) || VSPLIT_DEFAULTS.legend),
+      const sizes = {
         composer: clampV("composer", Number(raw.composer) || VSPLIT_DEFAULTS.composer),
-        thread: clampV("thread", Number(raw.thread) || VSPLIT_DEFAULTS.thread),
-        panels
+        thread: clampV("thread", Number(raw.thread) || VSPLIT_DEFAULTS.thread)
       };
+      if (raw.panels || raw.legend !== undefined) saveVSplit(sizes);
+      return sizes;
     } catch {
       return structuredClone(VSPLIT_DEFAULTS);
     }
   }
 
   function saveVSplit(sizes) {
-    localStorage.setItem(vsplitUserKey(), JSON.stringify(sizes));
+    localStorage.setItem(vsplitUserKey(), JSON.stringify({
+      composer: sizes.composer,
+      thread: sizes.thread
+    }));
   }
 
   function readCollapse() {
@@ -165,23 +162,15 @@
     const card = $("complaintLegend");
     const body = $("complaintLegendBody");
     const toggle = $("complaintLegendToggle");
-    const handle = $("splitHandleLegend");
     if (!card) return;
     const collapsed = readCollapse().legend;
-    const sizes = readVSplit();
     card.classList.toggle("is-collapsed", collapsed);
+    card.style.height = "";
+    card.style.removeProperty("--complaint-legend-h");
     if (body) body.hidden = collapsed;
     if (toggle) {
       toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
       toggle.textContent = collapsed ? "展開" : "收合";
-    }
-    if (handle) handle.hidden = collapsed || !canVResize() || $("complaintsPage")?.hidden;
-    if (canVResize() && !collapsed) {
-      card.style.setProperty("--complaint-legend-h", `${sizes.legend}px`);
-      card.style.height = `${sizes.legend}px`;
-      handle?.setAttribute("aria-valuenow", String(sizes.legend));
-    } else {
-      card.style.height = "";
     }
   }
 
@@ -210,11 +199,12 @@
     const detail = $("detail");
     if (!detail) return;
     const collapse = readCollapse();
-    const sizes = readVSplit();
     [...detail.querySelectorAll(":scope > .card")].forEach((card) => {
       const key = card.dataset.panel || panelKey(card);
       const collapsed = Boolean(collapse.panels[key]);
       card.classList.toggle("is-collapsed", collapsed);
+      card.style.height = "";
+      card.style.removeProperty("--panel-h");
       const body = card.querySelector(":scope > .panel-body");
       if (body) body.hidden = collapsed;
       const toggle = card.querySelector(".panel-toggle");
@@ -222,68 +212,34 @@
         toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
         toggle.textContent = collapsed ? "展開" : "收合";
       }
-      if (canVResize() && !$("messagesPage")?.hidden && !collapsed) {
-        const height = sizes.panels[key] || VSPLIT_DEFAULTS.panels[key] || 168;
-        card.style.setProperty("--panel-h", `${height}px`);
-        card.style.height = `${height}px`;
-      } else {
-        card.style.height = "";
-      }
-    });
-    detail.querySelectorAll(":scope > .split-handle-row").forEach((handle) => {
-      const key = handle.dataset.panelSplit;
-      handle.hidden = !canVResize() || $("messagesPage")?.hidden || Boolean(collapse.panels[key]);
-      handle.setAttribute("aria-valuenow", String(sizes.panels[key] || VSPLIT_DEFAULTS.panels[key] || 168));
     });
   }
 
   function enhanceDetailPanels() {
     const detail = $("detail");
     if (!detail) return;
-    const cards = [...detail.querySelectorAll(":scope > .card")];
-    const alreadyReady = cards.length && cards.every((card) => card.querySelector(":scope > .panel-body"));
-    if (!alreadyReady) {
-      detail.querySelectorAll(":scope > .split-handle-row").forEach((node) => node.remove());
-      cards.forEach((card, index) => {
-        const key = panelKey(card);
-        card.dataset.panel = key;
-        if (!card.querySelector(":scope > .panel-body")) {
-          const body = document.createElement("div");
-          body.className = "panel-body";
-          [...card.childNodes].forEach((node) => {
-            if (node.nodeType === 1 && node.classList?.contains("section-title")) return;
-            body.appendChild(node);
-          });
-          card.appendChild(body);
-        }
-        const title = card.querySelector(".section-title");
-        if (title && !title.querySelector(".panel-toggle")) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = "panel-toggle";
-          button.dataset.panelToggle = key;
-          title.appendChild(button);
-        }
-        if (index < cards.length - 1) {
-          const handle = document.createElement("div");
-          handle.className = "split-handle split-handle-row";
-          handle.dataset.panelSplit = key;
-          handle.setAttribute("role", "separator");
-          handle.tabIndex = 0;
-          handle.setAttribute("aria-orientation", "horizontal");
-          handle.setAttribute("aria-label", `調整${card.querySelector("h3")?.textContent.trim() || "區塊"}高度`);
-          handle.setAttribute("aria-valuemin", "72");
-          handle.setAttribute("aria-valuemax", "420");
-          handle.title = "拖曳調整高度，雙擊還原";
-          card.after(handle);
-          bindVerticalHandle(handle, {
-            axis: "panel",
-            key,
-            invert: false
-          });
-        }
-      });
-    }
+    detail.querySelectorAll(":scope > .split-handle-row").forEach((node) => node.remove());
+    [...detail.querySelectorAll(":scope > .card")].forEach((card) => {
+      const key = panelKey(card);
+      card.dataset.panel = key;
+      if (!card.querySelector(":scope > .panel-body")) {
+        const body = document.createElement("div");
+        body.className = "panel-body";
+        [...card.childNodes].forEach((node) => {
+          if (node.nodeType === 1 && node.classList?.contains("section-title")) return;
+          body.appendChild(node);
+        });
+        card.appendChild(body);
+      }
+      const title = card.querySelector(".section-title");
+      if (title && !title.querySelector(".panel-toggle")) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "panel-toggle";
+        button.dataset.panelToggle = key;
+        title.appendChild(button);
+      }
+    });
     applyDetailSizes();
   }
 
@@ -412,34 +368,28 @@
     });
   }
 
-  function currentVerticalSize(axis, key) {
+  function currentVerticalSize(axis) {
     const sizes = readVSplit();
-    if (axis === "legend") return sizes.legend;
     if (axis === "composer") return sizes.composer;
-    if (axis === "thread") return sizes.thread;
-    return sizes.panels[key] || VSPLIT_DEFAULTS.panels[key] || 168;
+    return sizes.thread;
   }
 
   function writeVerticalSize(axis, key, value) {
     const sizes = readVSplit();
-    if (axis === "legend") sizes.legend = clampV("legend", value);
-    else if (axis === "composer") sizes.composer = clampV("composer", value);
-    else if (axis === "thread") sizes.thread = clampV("thread", value);
-    else sizes.panels[key] = clampV("panel", value);
+    if (axis === "composer") sizes.composer = clampV("composer", value);
+    else sizes.thread = clampV("thread", value);
     saveVSplit(sizes);
     applyLegend();
     applyComposer();
     applyDetailSizes();
     applyThreadPanels();
-    return currentVerticalSize(axis, key);
+    return currentVerticalSize(axis);
   }
 
-  function resetVertical(axis, key) {
+  function resetVertical(axis) {
     const sizes = readVSplit();
-    if (axis === "legend") sizes.legend = VSPLIT_DEFAULTS.legend;
-    else if (axis === "composer") sizes.composer = VSPLIT_DEFAULTS.composer;
-    else if (axis === "thread") sizes.thread = VSPLIT_DEFAULTS.thread;
-    else sizes.panels[key] = VSPLIT_DEFAULTS.panels[key] || 168;
+    if (axis === "composer") sizes.composer = VSPLIT_DEFAULTS.composer;
+    else sizes.thread = VSPLIT_DEFAULTS.thread;
     saveVSplit(sizes);
     applyLegend();
     applyComposer();
@@ -473,7 +423,7 @@
       event.preventDefault();
       dragging = true;
       startY = event.clientY;
-      startSize = currentVerticalSize(axis, key);
+      startSize = currentVerticalSize(axis);
       document.body.classList.add("is-resizing-y");
       handle.setPointerCapture(event.pointerId);
     });
@@ -482,7 +432,7 @@
     handle.addEventListener("pointercancel", stop);
     handle.addEventListener("dblclick", () => {
       if (!canVResize()) return;
-      resetVertical(axis, key);
+      resetVertical(axis);
     });
     handle.addEventListener("keydown", (event) => {
       if (!canVResize()) return;
@@ -492,12 +442,12 @@
       if (event.key === "ArrowDown") delta = step * direction;
       if (event.key === "Home") {
         event.preventDefault();
-        resetVertical(axis, key);
+        resetVertical(axis);
         return;
       }
       if (!delta) return;
       event.preventDefault();
-      writeVerticalSize(axis, key, currentVerticalSize(axis, key) + delta);
+      writeVerticalSize(axis, key, currentVerticalSize(axis) + delta);
     });
   }
 
@@ -573,7 +523,6 @@
   bindSidebar();
   bindHandle($("splitHandleList"), "list", 1);
   bindHandle($("splitHandleDetail"), "detail", -1);
-  bindVerticalHandle($("splitHandleLegend"), { axis: "legend", invert: false });
   bindVerticalHandle($("splitHandleComposer"), { axis: "composer", invert: true });
   bindCollapse();
   bindUserMenu();

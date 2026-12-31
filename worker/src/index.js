@@ -146,9 +146,13 @@ export default {
         await desk(env).assertThreadAccess(body.threadId, me);
         return json(await desk(env).createRepairFromCaller(body.threadId, body, "staff", actorName(me, body.by)), 200, request);
       }
-      const repairMatch = url.pathname.match(/^\/api\/repairs\/([^/]+)(?:\/(attachments))?$/);
+      const repairMatch = url.pathname.match(/^\/api\/repairs\/([^/]+)(?:\/(attachments|delete))?$/);
       if (repairMatch) {
         const id = decodeURIComponent(repairMatch[1]);
+        if (request.method === "POST" && repairMatch[2] === "delete") {
+          if (me.role !== "admin") return json({ error: "只有管理員可以刪除修繕紀錄" }, 403, request);
+          return json(await desk(env).deleteRepair(id), 200, request);
+        }
         await desk(env).assertRepairAccess(id, me);
         if (request.method === "GET" && !repairMatch[2]) return json(await desk(env).getRepair(id), 200, request);
         if (request.method === "POST" && !repairMatch[2]) {
@@ -170,6 +174,15 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/notifications/read-all") {
         return json(await desk(env).markAllNotificationsRead(me.username, me), 200, request);
       }
+      if (request.method === "POST" && url.pathname === "/api/notifications/clear-read") {
+        if (me.role !== "admin") return json({ error: "只有管理員可以清除已讀通知" }, 403, request);
+        return json(await desk(env).clearReadNotifications(me.username, me), 200, request);
+      }
+      const notificationDelete = url.pathname.match(/^\/api\/notifications\/([^/]+)\/delete$/);
+      if (notificationDelete && request.method === "POST") {
+        if (me.role !== "admin") return json({ error: "只有管理員可以刪除通知" }, 403, request);
+        return json(await desk(env).deleteNotification(decodeURIComponent(notificationDelete[1])), 200, request);
+      }
       const notificationMatch = url.pathname.match(/^\/api\/notifications\/([^/]+)\/read$/);
       if (notificationMatch && request.method === "POST") {
         return json(await desk(env).markNotificationRead(decodeURIComponent(notificationMatch[1]), me.username, me), 200, request);
@@ -184,14 +197,19 @@ export default {
           user: me
         }), 200, request);
       }
+      if (request.method === "POST" && url.pathname === "/api/complaints/delete-bulk") {
+        if (me.role !== "admin") return json({ error: "只有管理員可以刪除客訴紀錄" }, 403, request);
+        const body = await readJson(request);
+        return json(await desk(env).deleteComplaints(body.ids || body.complaintIds || []), 200, request);
+      }
       const complaintMatch = url.pathname.match(/^\/api\/complaints\/([^/]+)(?:\/(delete))?$/);
       if (complaintMatch && request.method === "POST") {
         const id = decodeURIComponent(complaintMatch[1]);
-        await desk(env).assertComplaintAccess(id, me);
         if (complaintMatch[2] === "delete") {
           if (me.role !== "admin") return json({ error: "只有管理員可以刪除客訴紀錄" }, 403, request);
           return json(await desk(env).deleteComplaint(id), 200, request);
         }
+        await desk(env).assertComplaintAccess(id, me);
         const body = await readJson(request);
         return json(await desk(env).updateComplaint(id, body, actorName(me, body.by)), 200, request);
       }
@@ -365,6 +383,16 @@ async function renewalApi(request, env, url, me) {
   if (request.method === "POST" && url.pathname === "/api/renewals/call-bulk") {
     const body = await readJson(request);
     return json(await placeRenewalCalls(env, me, body.ids || body.renewalIds || [], body), 200, request);
+  }
+  if (request.method === "POST" && url.pathname === "/api/renewals/delete-bulk") {
+    if (me.role !== "admin") return json({ error: "只有管理員可以刪除續約名單" }, 403, request);
+    const body = await readJson(request);
+    return json(await desk(env).deleteRenewals(body.ids || body.renewalIds || []), 200, request);
+  }
+  const renewalDelete = url.pathname.match(/^\/api\/renewals\/([^/]+)\/delete$/);
+  if (renewalDelete && request.method === "POST") {
+    if (me.role !== "admin") return json({ error: "只有管理員可以刪除續約名單" }, 403, request);
+    return json(await desk(env).deleteRenewal(decodeURIComponent(renewalDelete[1])), 200, request);
   }
   const callMatch = url.pathname.match(/^\/api\/renewals\/([^/]+)\/call$/);
   if (callMatch && request.method === "POST") {

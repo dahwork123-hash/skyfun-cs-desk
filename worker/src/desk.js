@@ -1638,6 +1638,16 @@ export class Desk extends DurableObject {
     return { ok: true, id: row.id, threadId: row.thread_id };
   }
 
+  deleteComplaints(ids) {
+    const unique = uniqueIds(ids);
+    if (!unique.length) throw Object.assign(new Error("請選擇要刪除的客訴紀錄"), { status: 400 });
+    for (const id of unique) {
+      const row = rows(this.ctx.storage.sql.exec("SELECT id FROM complaints WHERE id = ?", id))[0];
+      if (!row) throw Object.assign(new Error("找不到這筆客訴紀錄"), { status: 404 });
+    }
+    return { ok: true, deleted: unique.map((id) => this.deleteComplaint(id)) };
+  }
+
   async seedDemo() {
     if (this.env.DEMO_MODE !== "1") throw Object.assign(new Error("示範入口已關閉"), { status: 404 });
     const now = Date.now();
@@ -2191,6 +2201,26 @@ export class Desk extends DurableObject {
     return { repair: this.publicRepair(row) };
   }
 
+  deleteRepair(id) {
+    const row = rows(this.ctx.storage.sql.exec("SELECT * FROM repairs WHERE id = ?", String(id)))[0];
+    if (!row) throw Object.assign(new Error("找不到這筆修繕紀錄"), { status: 404 });
+    const sql = this.ctx.storage.sql;
+    const attachments = rows(sql.exec("SELECT media_id FROM repair_attachments WHERE repair_id = ?", row.id));
+    const mediaIds = [...new Set([
+      ...parseIdList(row.media_ids),
+      ...attachments.map((item) => item.media_id).filter(Boolean)
+    ])];
+    sql.exec("DELETE FROM repair_attachments WHERE repair_id = ?", row.id);
+    sql.exec("DELETE FROM notifications WHERE repair_id = ?", row.id);
+    sql.exec("DELETE FROM repairs WHERE id = ?", row.id);
+    for (const mediaId of mediaIds) {
+      const usedByMessage = rows(sql.exec("SELECT id FROM messages WHERE media_id = ? LIMIT 1", mediaId))[0];
+      const usedByAttachment = rows(sql.exec("SELECT id FROM repair_attachments WHERE media_id = ? LIMIT 1", mediaId))[0];
+      if (!usedByMessage && !usedByAttachment) sql.exec("DELETE FROM media WHERE id = ?", mediaId);
+    }
+    return { ok: true, id: row.id, threadId: row.thread_id };
+  }
+
   updateRepair(id, patch = {}, actor = "") {
     const row = rows(this.ctx.storage.sql.exec("SELECT * FROM repairs WHERE id = ?", String(id)))[0];
     if (!row) throw Object.assign(new Error("找不到這筆修繕紀錄"), { status: 404 });
@@ -2367,6 +2397,25 @@ export class Desk extends DurableObject {
     return { ok: true, unread: this.notificationUnread(username, user) };
   }
 
+  deleteNotification(id) {
+    const row = rows(this.ctx.storage.sql.exec("SELECT id FROM notifications WHERE id = ?", String(id)))[0];
+    if (!row) throw Object.assign(new Error("找不到這則通知"), { status: 404 });
+    this.ctx.storage.sql.exec("DELETE FROM notification_reads WHERE notification_id = ?", row.id);
+    this.ctx.storage.sql.exec("DELETE FROM notifications WHERE id = ?", row.id);
+    return { ok: true, id: row.id };
+  }
+
+  clearReadNotifications(username, user = null) {
+    const account = String(username || "");
+    const read = rows(this.ctx.storage.sql.exec(
+      `SELECT n.id, n.thread_id FROM notifications n
+       INNER JOIN notification_reads r ON r.notification_id = n.id AND r.username = ?`,
+      account
+    )).filter((row) => this.notificationVisible(row, user));
+    for (const row of read) this.deleteNotification(row.id);
+    return { ok: true, deleted: read.length, unread: this.notificationUnread(account, user) };
+  }
+
   markAllNotificationsRead(username, user = null) {
     const account = String(username || "");
     const now = Date.now();
@@ -2505,6 +2554,33 @@ export class Desk extends DurableObject {
     const routing = user?.routing || this.routingFor(user);
     if (!renewalCountyAllowed(row, user, routing)) throw renewalForbidden();
     return row;
+  }
+
+  deleteRenewal(id) {
+    const row = this.renewalRow(id);
+    if (!row) throw renewalNotFound();
+    if (row.status === "calling") {
+      throw Object.assign(new Error("撥打中的名單不能刪除"), { status: 409 });
+    }
+    this.ctx.storage.sql.exec("DELETE FROM renewal_calls WHERE id = ?", row.id);
+    return { ok: true, id: row.id };
+  }
+
+  deleteRenewals(ids) {
+    const unique = uniqueIds(ids);
+    if (!unique.length) throw Object.assign(new Error("請選擇要刪除的續約名單"), { status: 400 });
+    const skipped = [];
+    for (const id of unique) {
+      const row = this.renewalRow(id);
+      if (!row) throw renewalNotFound();
+      if (row.status === "calling") skipped.push(id);
+    }
+    const deleted = [];
+    for (const id of unique) {
+      if (skipped.includes(id)) continue;
+      deleted.push(this.deleteRenewal(id));
+    }
+    return { ok: true, deleted, skipped };
   }
 
   listRenewals(filters = {}) {
@@ -3479,6 +3555,10 @@ function parseIdList(text) {
   } catch {
     return [];
   }
+}
+
+function uniqueIds(ids) {
+  return [...new Set((Array.isArray(ids) ? ids : []).map((id) => String(id || "").trim()).filter(Boolean))];
 }
 
 function publicAttachment(row) {

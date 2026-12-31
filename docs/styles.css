@@ -403,7 +403,7 @@ button:active { transform: scale(.96); }
 .bubble-caption { margin-top: 6px; white-space: pre-wrap; }
 
 .side-detail { overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; }
-.side-detail .card { padding: 14px; }
+.side-detail .card { padding: 14px; flex: 0 0 auto; height: auto; overflow: visible; }
 .side-detail .tag-push-card { padding: 10px 12px; }
 .tag-push-card .section-title { margin-bottom: 6px; gap: 6px; }
 .tag-push-card .section-title h3 { font-size: 13px; }
@@ -807,8 +807,11 @@ button.simple-summary-card { width: 100%; color: inherit; }
 .complaint-detail select { border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 7px 9px; }
 
 /* 管理員刪除案件 */
-.btn-delete-thread { color: #934b39; background: #f2d8ce; }
-.btn-delete-thread:hover { color: #fff; background: #d9433b; }
+.btn-delete-thread,
+.btn-delete-record { color: #934b39; background: #f2d8ce; }
+.btn-delete-thread:hover,
+.btn-delete-record:hover { color: #fff; background: #d9433b; }
+.record-select { width: 16px; height: 16px; }
 
 /* 修繕介面與通知中心 */
 .repair-table { min-width: 1180px; }
@@ -1211,33 +1214,17 @@ body.sidebar-collapsed .nav-drop-indicator { margin: 1px 4px; }
   box-shadow: 0 0 0 4px rgba(224, 172, 45, .18);
 }
 .complaint-thread-empty { padding: 24px 12px; text-align: center; color: var(--muted); }
-body.desk-complaints .main { height: 100dvh; min-height: 0; overflow: hidden; }
-body.desk-complaints .content { min-height: 0; overflow: hidden; }
-body.desk-complaints #complaintsPage { min-height: 0; overflow: hidden; }
-body.desk-complaints #complaintsPage .page-header,
-body.desk-complaints #complaintsPage .scope-banner { flex: 0 0 auto; }
 body.desk-complaints .complaint-legend {
   flex: 0 0 auto;
-  height: var(--complaint-legend-h, 220px);
-  overflow: auto;
-  margin-bottom: 0;
+  height: auto;
+  overflow: visible;
 }
-body.desk-complaints .complaint-legend.is-collapsed { overflow: visible; }
-body.desk-complaints #complaintsTable { flex: 1 1 auto; min-height: 0; }
 body.vsplit-resizable .chat-input {
   height: var(--composer-h, 132px);
   min-height: 88px;
   overflow: auto;
 }
 body.vsplit-resizable .chat-input textarea { min-height: 46px; height: 100%; }
-body.vsplit-resizable .side-detail { gap: 0; }
-body.vsplit-resizable .side-detail .card {
-  flex: 0 0 auto;
-  height: var(--panel-h, auto);
-  overflow: auto;
-  min-height: 0;
-}
-body.vsplit-resizable .side-detail .split-handle-row { margin: 4px 0; }
 .side-detail .card .section-title { cursor: default; flex-wrap: nowrap; align-items: center; }
 .side-detail .section-title h3 {
   min-width: 0;
@@ -1252,9 +1239,5 @@ body.vsplit-resizable .side-detail .split-handle-row { margin: 4px 0; }
 @media (max-width: 900px) {
   .complaint-status-tabs { overflow: auto; }
   .complaint-status-tabs button { flex: 0 0 auto; white-space: nowrap; }
-  body.desk-complaints .main,
-  body.desk-complaints .content,
-  body.desk-complaints #complaintsPage { height: auto; overflow: visible; }
-  body.desk-complaints .complaint-legend { height: auto; }
   .complaint-thread-scroll { height: auto; max-height: 280px; }
 }
