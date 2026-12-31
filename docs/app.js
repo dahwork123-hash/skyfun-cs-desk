@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "2026-12-31.4";
+const FRONTEND_VERSION = "2026-12-31.5";
 const PRODUCTION_API = "https://skyfun-cs-desk.jeff54317.workers.dev";
 const PRODUCTION_WORKER_HOST = "skyfun-cs-desk.jeff54317.workers.dev";
 
@@ -540,22 +540,24 @@ function renderChat() {
   const draft = $("draft");
   const send = $("send");
   if (!thread) {
+    $("split")?.classList.remove("detail-open");
     $("chatTitle").textContent = "尚未選擇對話";
-    $("chatMeta").textContent = "請先從左側選擇聊天";
+    $("chatMeta").textContent = "";
     $("chatStatus").className = "badge b-gray";
     $("chatStatus").textContent = "訊息中心";
     $("deleteThread").hidden = true;
-    box.innerHTML = `<div class="message-chat-empty"><div><div class="empty-icon">◎</div><strong>尚未選擇對話</strong><div>選擇左側訊息後，這裡會顯示完整聊天紀錄。</div></div></div>`;
+    box.innerHTML = `<div class="message-chat-empty"><div><strong>請從左側選擇對話</strong></div></div>`;
     draft.placeholder = "尚未選擇對話";
     draft.disabled = true;
     send.disabled = true;
     $("attachBtn").disabled = true;
     renderAttachPreview();
     syncBlockedComposer();
-    renderDetail(null);
-    if (typeof window.csRestoreDetailLayout === "function") window.csRestoreDetailLayout();
+    $("detail").innerHTML = "";
+    if (typeof window.csRestoreLayout === "function") window.csRestoreLayout();
     return;
   }
+  $("split")?.classList.add("detail-open");
   const look = visual(thread);
   $("chatTitle").innerHTML = `${esc(thread.displayName)}｜${esc(countyLabel(thread))} ${levelBadge(thread.complaintLevel)} ${sensitiveBadge(thread)}`;
   $("chatMeta").textContent = threadOwner(thread) ? `負責人員：${threadOwner(thread)}` : "公司回覆會從這裡送到官方帳號";
@@ -585,7 +587,8 @@ function renderChat() {
   renderAttachPreview();
   syncBlockedComposer();
   renderDetail(thread);
-  if (typeof window.csRestoreDetailLayout === "function") window.csRestoreDetailLayout();
+  if (typeof window.csRestoreLayout === "function") window.csRestoreLayout();
+  else if (typeof window.csRestoreDetailLayout === "function") window.csRestoreDetailLayout();
 }
 
 function publicMediaUrl(path) {
