@@ -91,6 +91,7 @@
         <button type="button" class="nav-item" data-nav="notifications" data-page="notifications" data-desc="客服通知集中在這裡，包含新修繕、建檔、缺件與失敗" data-tooltip="客服通知中心" aria-label="客服通知中心"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span><span class="label">客服通知中心</span><span class="nav-unread" id="navNotifyUnread" hidden>0</span></button>
         <button type="button" class="nav-item" data-nav="contracts" data-page="desk" data-desc="完成文件與審核後，再建立至公司 CRM" data-tooltip="合約收件中繼站" aria-label="合約收件中繼站"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></span><span class="label">合約收件中繼站</span></button>
         <button type="button" class="nav-item" data-nav="collection" data-page="collection" data-desc="追蹤逾期款項、聯絡紀錄與後續處理" data-tooltip="催收進度" aria-label="催收進度"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect width="20" height="12" x="2" y="6" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg></span><span class="label">催收進度</span></button>
+        <button type="button" class="nav-item" data-nav="renewals" data-page="renewals" data-desc="合約即將到期的房東與房客續約詢問名單，確認後才會撥打" data-tooltip="續約名單" aria-label="續約名單"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/><path d="M14.05 2a9 9 0 0 1 8 7.94"/><path d="M14.05 6A5 5 0 0 1 18 10"/></svg></span><span class="label">續約名單</span></button>
         <button type="button" class="nav-item" data-nav="knowledge" data-page="knowledge" data-desc="管理 FAQ、SOP、回覆範本與 AI 訓練內容" data-tooltip="知識庫與流程管理" aria-label="知識庫與流程管理"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg></span><span class="label">知識庫與流程管理</span></button>
         <button type="button" class="nav-item" data-nav="automations" data-page="desk" data-desc="管理自動規則、個案推播、標籤與暫停名單" data-tooltip="自動推播與標籤" aria-label="自動推播與標籤"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg></span><span class="label">自動推播與標籤</span></button>
         <button type="button" class="nav-item" data-nav="accounts" data-page="accounts" data-desc="管理身分、後台權限與帳號狀態" data-tooltip="角色與帳號管理" aria-label="角色與帳號管理" id="accountsNav" hidden><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/><circle cx="19" cy="11" r="2"/><path d="M19 8v1"/><path d="M19 13v1"/></svg></span><span class="label">角色與帳號管理</span></button>
@@ -390,6 +391,48 @@
           <div class="card" id="notificationsList"></div>
         </section>
 
+        <section class="page" id="renewalsPage" hidden>
+          <div class="page-header">
+            <div>
+              <h2>續約名單</h2>
+              <div class="sub">合約大約兩個月內到期的房東與房客。每一列都要由登入的客服確認後，才會撥出 AI 續約詢問電話。</div>
+            </div>
+            <div class="actions">
+              <button class="btn ghost" id="reloadRenewals" type="button">重新整理</button>
+              <button class="btn ghost" id="openRenewalImport" type="button">匯入 CSV</button>
+              <button class="btn primary" id="openRenewalAdd" type="button">手動新增</button>
+            </div>
+          </div>
+          <div class="scope-banner">
+            <span>目前資料範圍：依帳號角色與負責縣市</span>
+            <span class="badge b-gray" id="renewalCountBadge">0 筆</span>
+          </div>
+          <div class="renewal-toolbar">
+            <label class="region-filter">狀態
+              <select id="renewalStatus" aria-label="續約狀態">
+                <option value="">全部狀態</option>
+                <option value="pending">待確認</option>
+                <option value="calling">撥打中</option>
+                <option value="done">已完成</option>
+                <option value="failed">未接通／失敗</option>
+                <option value="skipped">已略過</option>
+              </select>
+            </label>
+            <label class="region-filter">到期月份
+              <select id="renewalMonth" aria-label="到期月份">
+                <option value="">全部月份</option>
+              </select>
+            </label>
+            <label class="region-filter">縣市
+              <select id="renewalCounty" aria-label="縣市">
+                <option value="">全部縣市</option>
+              </select>
+            </label>
+            <button class="btn primary" id="renewalBulkCall" type="button" disabled>撥打已選取</button>
+          </div>
+          <div class="card" id="renewalsBoard"></div>
+        </section>
+
         <section class="page" id="knowledgePage" hidden>
           <div class="page-header knowledge-embed-header">
             <div>
@@ -444,6 +487,15 @@
         <button type="button" class="btn ghost" id="repairModalClose">關閉</button>
       </div>
       <div class="modal-body" id="repairModalBody"></div>
+    </div>
+  </div>
+  <div class="modal" id="renewalModal" aria-labelledby="renewalModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="renewalModalTitle">續約名單</h3>
+        <button type="button" class="btn ghost" id="renewalModalClose">關閉</button>
+      </div>
+      <div class="modal-body" id="renewalModalBody"></div>
     </div>
   </div>
   <div class="modal" id="settings" aria-labelledby="settings-title">

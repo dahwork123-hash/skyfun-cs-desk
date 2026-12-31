@@ -637,6 +637,24 @@ button.simple-summary-card { width: 100%; color: inherit; }
 }
 @media (max-width: 780px) { .knowledge-tools { width: 100%; flex-wrap: wrap; } }
 
+.renewal-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 14px; }
+.renewal-table { width: 100%; border-collapse: collapse; min-width: 1080px; }
+.renewal-table th, .renewal-table td { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: 13px; vertical-align: top; }
+.renewal-table th { color: var(--muted); font-size: 12px; }
+.renewal-cards { display: none; gap: 12px; padding: 12px; }
+.renewal-card { border: 1px solid var(--line); border-radius: 14px; padding: 14px; background: #fff; display: grid; gap: 8px; }
+.renewal-card-top { display: flex; justify-content: space-between; gap: 8px; align-items: start; }
+.renewal-summary { color: var(--muted); font-size: 12px; line-height: 1.5; white-space: normal; }
+.renewal-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.renewal-confirm-list { display: grid; gap: 8px; margin: 12px 0; }
+.renewal-confirm-item { padding: 10px 12px; border-radius: 12px; background: #f4f1e8; }
+@media (max-width: 780px) {
+  .renewal-table-wrap { display: none; }
+  .renewal-cards { display: grid; }
+  .renewal-toolbar { align-items: stretch; }
+  .renewal-toolbar .region-filter, .renewal-toolbar .btn { width: 100%; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .01ms !important;
