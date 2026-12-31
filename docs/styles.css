@@ -317,12 +317,17 @@ button:active { transform: scale(.96); }
 
 .split {
   display: grid;
-  grid-template-columns: minmax(200px, 228px) minmax(420px, 1fr) minmax(228px, 252px);
+  grid-template-columns: minmax(200px, 228px) minmax(420px, 1fr);
   gap: 10px;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
+.split.detail-open {
+  grid-template-columns: minmax(200px, 228px) minmax(420px, 1fr) minmax(228px, 252px);
+}
+.split:not(.detail-open) #splitHandleDetail,
+.split:not(.detail-open) .side-detail { display: none; }
 .conversation-list, .chat, .side-detail { min-height: 0; }
 .conversation-list { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .message-list-head { padding: 13px; border-bottom: 1px solid var(--line); }
@@ -506,6 +511,7 @@ button:active { transform: scale(.96); }
   .conversation-list { grid-column: 1; grid-row: 1; max-height: none; }
   .side-detail { grid-column: 1; grid-row: 2; max-height: none; }
   .chat { grid-column: 2; grid-row: 1 / span 2; min-height: 0; }
+  .split:not(.detail-open) .chat { grid-row: 1 / span 2; }
 }
 @media (max-width: 780px) {
   .sidebar { transform: translateX(-105%); transition: transform .22s ease; }
@@ -559,6 +565,7 @@ button:active { transform: scale(.96); }
     padding: 10px;
     overflow: auto;
   }
+  #messagesPage .split.chat-open:not(.detail-open) .side-detail { display: none; }
   .bubble-row { max-width: 92%; }
   .mobile-chat-back {
     display: grid;
@@ -935,8 +942,11 @@ body.sidebar-collapsed .nav-item:focus-visible::after { opacity: 1; }
 .split-handle:hover::before,
 .split-handle:focus-visible::before { background: #eaae2d; }
 body.split-resizable .split {
-  grid-template-columns: var(--split-list, 228px) 8px minmax(320px, 1fr) 8px var(--split-detail, 252px);
+  grid-template-columns: var(--split-list, 228px) 8px minmax(320px, 1fr);
   gap: 6px;
+}
+body.split-resizable .split.detail-open {
+  grid-template-columns: var(--split-list, 228px) 8px minmax(320px, 1fr) 8px var(--split-detail, 252px);
 }
 body.is-resizing { cursor: col-resize; user-select: none; }
 body.is-resizing-y { cursor: row-resize; user-select: none; }

@@ -77,6 +77,10 @@
     return resizeMq.matches && !$("messagesPage")?.hidden;
   }
 
+  function detailOpen() {
+    return Boolean($("split")?.classList.contains("detail-open"));
+  }
+
   function canVResize() {
     return resizeMq.matches;
   }
@@ -136,12 +140,13 @@
     const split = $("split");
     if (!split || !canResize()) return sizes;
     const width = split.getBoundingClientRect().width;
-    const handles = window.innerWidth > 1100 ? 16 : 8;
+    const showDetail = window.innerWidth > 1100 && detailOpen();
+    const handles = showDetail ? 16 : 8;
     const next = { ...sizes };
-    const used = next.list + (window.innerWidth > 1100 ? next.detail : 0) + handles + SPLIT_LIMITS.chatMin;
+    const used = next.list + (showDetail ? next.detail : 0) + handles + SPLIT_LIMITS.chatMin;
     if (used <= width) return next;
     let overflow = used - width;
-    if (window.innerWidth > 1100) {
+    if (showDetail) {
       const detailRoom = next.detail - SPLIT_LIMITS.detail.min;
       const takeDetail = Math.min(detailRoom, overflow);
       next.detail -= takeDetail;
@@ -367,6 +372,7 @@
 
     handle.addEventListener("pointerdown", (event) => {
       if (!canResize() || event.button) return;
+      if (which === "detail" && !detailOpen()) return;
       event.preventDefault();
       dragging = true;
       startX = event.clientX;
@@ -379,11 +385,13 @@
     handle.addEventListener("pointercancel", stop);
     handle.addEventListener("dblclick", () => {
       if (!canResize()) return;
+      if (which === "detail" && !detailOpen()) return;
       saveSplit({ ...SPLIT_DEFAULTS });
       applySplit({ ...SPLIT_DEFAULTS });
     });
     handle.addEventListener("keydown", (event) => {
       if (!canResize()) return;
+      if (which === "detail" && !detailOpen()) return;
       const step = event.shiftKey ? 32 : 16;
       let delta = 0;
       if (event.key === "ArrowLeft") delta = -step * direction;
