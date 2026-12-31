@@ -71,6 +71,9 @@ describe("normal status retirement", () => {
     expect(row.status).toBe("ai");
     expect(row.ai_enabled).toBe(1);
     expect(row.accepted).toBe(0);
+    expect(row.assignee).toBe("");
+    expect(row.claimed_by).toBe("");
+    expect(row.queued_at).toBeNull();
 
     await stub.bootstrap("公司件");
     await runInDurableObject(stub, async (instance) => instance.migrateNormalThreads());

@@ -122,7 +122,19 @@ describe("human idle hand-back", () => {
     expect(after.messages.some((message) => message.text === IDLE_NOTE)).toBe(true);
   });
 
-  it("does not change complaint records when handing back", async () => {
+  it("does not change complaint records when a non-sensitive idle hand-back happens", async () => {
+    const stub = desk("idle-complaint-keep");
+    const userId = "Ucomplaintkeep";
+    await ingest(stub, userId, "轉人工", "e1");
+    await stub.takeover(userId, "王小明");
+    await expireHumanIdle(stub, userId);
+
+    const after = await stub.getThread(userId);
+    expect(after.thread.status).toBe("ai");
+    expect(after.thread.assignee).toBe("");
+  });
+
+  it("keeps complaint threads in human mode after the idle window", async () => {
     const stub = desk("idle-complaint");
     const userId = "Ucomplaint";
     await ingest(stub, userId, "我要投訴", "e1");
@@ -134,15 +146,17 @@ describe("human idle hand-back", () => {
     const before = await stub.getThread(userId);
     expect(before.complaints).toHaveLength(1);
     expect(before.complaints[0].level).toBe("B");
+    expect(before.thread.sensitive).toBe(true);
 
     await expireHumanIdle(stub, userId);
 
     const after = await stub.getThread(userId);
-    expect(after.thread.status).toBe("ai");
+    expect(after.thread.status).toBe("human");
     expect(after.complaints).toHaveLength(1);
     expect(after.complaints[0].level).toBe("B");
     expect(after.complaints[0].status).toBe(before.complaints[0].status);
     expect(after.complaints[0].summary).toBe("水管漏水");
+    expect(after.messages.some((message) => message.text === IDLE_NOTE)).toBe(false);
   });
 
   it("returns a former normal-status path to AI instead of leaving a third state", async () => {
