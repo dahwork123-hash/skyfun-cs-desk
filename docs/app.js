@@ -12,7 +12,7 @@ const state = {
   sort: "latest",
   query: "",
   threads: [],
-  counts: { human: 0, ai: 0, normal: 0 },
+  counts: { human: 0, ai: 0 },
   unread: {},
   flags: {},
   webhookUrl: "",
@@ -57,6 +57,14 @@ function displayText(value) {
     text = text.replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\\r/g, "\n");
   }
   return text;
+}
+
+function staffVisibleText(value) {
+  return displayText(value).replaceAll("Grok Bot", "AI");
+}
+
+function threadStatus(thread) {
+  return thread?.status === "normal" ? "ai" : thread?.status;
 }
 
 function previewText(value) {
@@ -184,8 +192,7 @@ function clock(at) {
 }
 
 function visual(thread) {
-  if (thread.status === "ai") return { badge: "b-orange", item: "status-ai", label: "AI 問答中" };
-  if (thread.status === "normal") return { badge: "b-gray", item: "status-normal", label: "普通狀態" };
+  if (threadStatus(thread) === "ai") return { badge: "b-orange", item: "status-ai", label: "AI 問答中" };
   if (thread.accepted) return { badge: "b-green", item: "status-green", label: "已由專人接手" };
   const seconds = thread.queuedAt ? (Date.now() - thread.queuedAt) / 1000 : 0;
   if (seconds >= 300) return { badge: "b-red", item: "status-red", label: "尚未接手" };
@@ -204,8 +211,7 @@ function subtitleCopy() {
       ? "房東、房客與新客戶的業務件轉人工對話；由業務人員依區域分流回應"
       : "房東、房客與新客戶的公司件轉人工對話；所有客服皆可看到，並依區域分流回應";
   }
-  if (state.status === "ai") return "目前查看正在由 Grok Bot 自動回答與引導的對話";
-  return "目前查看沒有觸發 AI 問答或轉人工流程的一般聊天";
+  return "目前查看正在由 AI 自動回答與引導的對話";
 }
 
 function threadOwner(thread) {
@@ -274,7 +280,7 @@ function fillRegionSwitch() {
 function visibleThreads() {
   const query = state.query.trim().toLowerCase();
   const list = state.threads.filter((thread) => {
-    if (thread.status !== state.status) return false;
+    if (threadStatus(thread) !== state.status) return false;
     if (!threadInCurrentView(thread)) return false;
     if (!query) return true;
     return `${thread.displayName} ${thread.lastText} ${thread.audience} ${thread.county || ""} ${threadOwner(thread)}`.toLowerCase().includes(query);
@@ -290,7 +296,6 @@ function visibleThreads() {
 function renderCounts() {
   $("countHuman").textContent = state.counts.human || 0;
   $("countAi").textContent = state.counts.ai || 0;
-  $("countNormal").textContent = state.counts.normal || 0;
   const company = state.unread["公司件"] || 0;
   const business = state.unread["業務件"] || 0;
   $("unreadCompany").hidden = !company;
@@ -301,7 +306,7 @@ function renderCounts() {
   const live = $("liveBadge");
   live.textContent = ready ? "官方帳號已接上" : "接線尚未完成";
   live.className = ready ? "badge b-green" : "badge b-orange";
-  live.title = ready ? "官方帳號與 Grok Bot 已接上" : "接線尚未完成";
+  live.title = ready ? "官方帳號與 AI 已接上" : "接線尚未完成";
   $("seedBtn").hidden = !state.flags.demo;
   if ($("settings").classList.contains("show")) $("modalBody").innerHTML = settingsHtml();
 }
@@ -316,19 +321,18 @@ function renderList() {
     state.selectedId,
     list.map((thread) => {
       const bucket = thread.queuedAt ? Math.floor((Date.now() - thread.queuedAt) / 60000) : 0;
-      return `${thread.id}:${thread.updatedAt}:${thread.complaintLevel || ""}:${thread.unread}:${thread.status}:${thread.accepted}:${thread.lastText}:${bucket}`;
+      return `${thread.id}:${thread.updatedAt}:${thread.complaintLevel || ""}:${thread.unread}:${threadStatus(thread)}:${thread.accepted}:${thread.lastText}:${bucket}`;
     }).join("|")
   ].join("~");
   if (nextSignature === listSignature) return;
   listSignature = nextSignature;
   const emptyCopy = {
     human: "目前沒有轉人工中的對話",
-    ai: "目前沒有 AI 問答中的對話",
-    normal: "目前沒有普通狀態的對話"
+    ai: "目前沒有 AI 問答中的對話"
   }[state.status];
   $("list").innerHTML = list.length ? list.map((thread) => {
     const look = visual(thread);
-    const showClock = !(thread.status === "human" && thread.queuedAt);
+    const showClock = !(threadStatus(thread) === "human" && thread.queuedAt);
     return `<div class="message-item ${look.item}${thread.id === state.selectedId ? " is-selected" : ""}" data-id="${esc(thread.id)}" role="button" tabindex="0">
       <div class="message-item-top">
         <div>
@@ -376,13 +380,13 @@ function renderChat() {
   $("deleteThread").hidden = state.user?.role !== "admin";
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
   const messages = (state.detail.messages || []).map((message) => {
-    if (message.role === "system") return `<div class="system-line">${esc(displayText(message.text))}</div>`;
+    if (message.role === "system") return `<div class="system-line">${esc(staffVisibleText(message.text))}</div>`;
     const mine = message.role === "agent" || message.role === "ai";
-    const who = message.role === "ai" ? "Grok Bot" : message.sender || (mine ? "客服" : thread.displayName);
+    const who = message.role === "ai" ? "AI" : message.sender || (mine ? "客服" : thread.displayName);
     return `<div class="bubble-row${mine ? " me" : ""}"><div class="bubble">${bubbleBody(message)}</div><span class="bubble-meta">${esc(who)} · ${clock(message.at)}</span></div>`;
   }).join("");
   const suggestion = thread.suggestedReply
-    ? `<article class="suggestion"><b>Grok Bot 草稿</b><p>${esc(displayText(thread.suggestedReply))}</p><button class="btn primary" id="useSuggestion" type="button">改由人工送出這則</button></article>`
+    ? `<article class="suggestion"><b>AI 草稿</b><p>${esc(displayText(thread.suggestedReply))}</p><button class="btn primary" id="useSuggestion" type="button">改由人工送出這則</button></article>`
     : "";
   box.innerHTML = `<div class="thread">${messages || `<div class="system-line">這段對話還沒有訊息</div>`}</div>${suggestion}`;
   hydrateChatImages(box).then(() => {
@@ -470,7 +474,7 @@ function renderDetail(thread) {
     $("detail").innerHTML = `
       <div class="card contract-info-card"><div class="section-title"><h3>媒合與合約資訊</h3></div><div class="message-detail-block">選擇對話後，這裡會帶出名稱與進線來源。</div></div>
       <div class="card"><div class="section-title"><h3>客戶與案件資訊</h3></div><div class="message-list-empty" style="min-height:140px"><div><div class="empty-icon">□</div><strong>尚未選擇對話</strong></div></div></div>
-      <div class="card tag-push-card"><div class="section-title"><h3>標籤與推播控制</h3></div><div class="message-detail-block">公司端回覆官方帳號一律透過這個客服平台。接手後 Grok Bot 會停止自動回覆。</div></div>`;
+      <div class="card tag-push-card"><div class="section-title"><h3>標籤與推播控制</h3></div><div class="message-detail-block">公司端回覆官方帳號一律透過這個客服平台。接手後 AI 會停止自動回覆。</div></div>`;
     return;
   }
   const options = (items, current) => items.map((item) => `<option ${item === current ? "selected" : ""}>${esc(item)}</option>`).join("");
@@ -512,10 +516,9 @@ function renderDetail(thread) {
     </div>
     <div class="card tag-push-card">
       <div class="section-title"><h3>標籤與推播控制</h3></div>
-      <div class="message-detail-block">回覆只會從這個平台送到官方帳號。接手後 Grok Bot 會停止自動回覆。</div>
+      <div class="message-detail-block">回覆只會從這個平台送到官方帳號。接手後 AI 會停止自動回覆。</div>
       <div class="detail-actions">
-        <button class="btn ghost" id="normal" type="button">標成一般對話</button>
-        <button class="btn ghost" id="release" type="button">交回 Grok Bot</button>
+        <button class="btn ghost" id="release" type="button">交回 AI</button>
         <button class="btn primary" id="takeover" type="button" ${thread.accepted ? "disabled" : ""}>立即接手</button>
       </div>
     </div>`;
@@ -543,15 +546,14 @@ function dashboardMonths() {
 function renderDashboard() {
   const months = dashboardMonths();
   const rows = state.threads.filter((thread) => monthKey(thread.lastAt) === state.dashboardMonth);
-  const humanRows = rows.filter((thread) => thread.status === "human");
-  const normalRows = rows.filter((thread) => thread.status === "normal");
+  const humanRows = rows.filter((thread) => threadStatus(thread) === "human");
   const pending = humanRows.filter((thread) => !thread.accepted).length;
   const working = humanRows.filter((thread) => thread.accepted).length;
-  const humanDone = normalRows.filter((thread) => thread.assignee).length;
-  const human = pending + working + humanDone;
-  const aiAsking = rows.filter((thread) => thread.status === "ai").length;
-  const aiDone = normalRows.filter((thread) => !thread.assignee).length;
-  const ai = aiAsking + aiDone;
+  const humanDone = 0;
+  const human = pending + working;
+  const aiAsking = rows.filter((thread) => threadStatus(thread) === "ai").length;
+  const aiDone = 0;
+  const ai = aiAsking;
   const total = rows.length;
   const humanPercent = total ? Math.round((human / total) * 100) : 0;
   const aiPercent = total ? 100 - humanPercent : 0;
@@ -613,7 +615,7 @@ function openMessages(status) {
     state.status = status;
     document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item.dataset.status === status));
     $("subtitle").textContent = subtitleCopy();
-    if (state.detail?.thread && state.detail.thread.status !== state.status) {
+    if (state.detail?.thread && threadStatus(state.detail.thread) !== state.status) {
       state.selectedId = "";
       state.detail = null;
       renderChat();
@@ -690,12 +692,12 @@ function settingsHtml() {
   const flag = (ok, text) => `<p class="flag-line"><span class="badge ${ok ? "b-green" : "b-orange"}">${ok ? "已完成" : "尚未設定"}</span> ${esc(text)}</p>`;
   return `
     ${flag(state.flags.line, "LINE Channel secret 與 access token")}
-    ${flag(state.flags.grok, "Grok Bot webhook、授權與 callback secret")}
+    ${flag(state.flags.grok, "AI webhook、授權與 callback secret")}
     <label class="field">官方帳號 Webhook URL
       <input class="input" readonly value="${esc(state.webhookUrl)}">
     </label>
     <p>請在 LINE Developers 貼上這個網址並打開 Use webhook。到官方帳號後台關閉自動回應，公司同仁改由這個平台回覆。</p>
-    <p>Grok Bot 例行任務請保存同一組 GROK_CALLBACK_SECRET，收到 webhook 後把回覆 POST 到平台的 /api/grok/reply。不要自己呼叫 LINE。</p>
+    <p>AI 例行任務請保存同一組 GROK_CALLBACK_SECRET，收到 webhook 後把回覆 POST 到平台的 /api/grok/reply。不要自己呼叫 LINE。</p>
     <button class="btn ghost" id="logout" type="button">登出</button>`;
 }
 
@@ -1064,7 +1066,7 @@ $("statusSwitch").addEventListener("click", (event) => {
   state.status = button.dataset.status;
   document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item === button));
   $("subtitle").textContent = subtitleCopy();
-  if (state.detail?.thread && state.detail.thread.status !== state.status) {
+  if (state.detail?.thread && threadStatus(state.detail.thread) !== state.status) {
     state.selectedId = "";
     state.detail = null;
     renderChat();
@@ -1422,7 +1424,7 @@ $("detail").addEventListener("change", async (event) => {
 
 $("detail").addEventListener("click", async (event) => {
   if (!state.selectedId) return;
-  const path = { takeover: "takeover", release: "release", normal: "normal" }[event.target.id];
+  const path = { takeover: "takeover", release: "release" }[event.target.id];
   if (event.target.id === "createRepair") {
     openCreateRepairModal();
     return;
@@ -1678,9 +1680,9 @@ async function openThreadFromComplaint(threadId, scope) {
   }
   await refresh();
   const thread = state.threads.find((item) => item.id === threadId);
-  if (thread && thread.status !== state.status) {
-    state.status = thread.status;
-    document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item.dataset.status === thread.status));
+  if (thread && threadStatus(thread) !== state.status) {
+    state.status = threadStatus(thread);
+    document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item.dataset.status === threadStatus(thread)));
     $("subtitle").textContent = subtitleCopy();
     listSignature = "";
   }
