@@ -366,6 +366,8 @@ button:active { transform: scale(.96); }
 .tag-push-card .section-title h3 { font-size: 13px; }
 .tag-push-card .message-detail-block { padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.45; }
 .tag-push-card .detail-actions { gap: 6px; margin-top: 8px; }
+.sensitive-toggle { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; font-weight: 800; color: #5e5b52; }
+.sensitive-hint { margin-top: 6px; font-size: 12px; color: #934b39; font-weight: 800; }
 .tag-push-card .detail-actions .btn {
   min-height: 32px;
   padding: 5px 9px;
