@@ -51,7 +51,8 @@ const state = {
   repairCounts: {},
   repairStatus: "",
   repairKind: "",
-  notifications: []
+  notifications: [],
+  blockedWords: []
 };
 
 const $ = (id) => document.getElementById(id);
@@ -109,7 +110,12 @@ async function api(path, options = {}) {
     showLogin("登入已逾期，請重新進入");
     throw new Error("請重新登入");
   }
-  if (!response.ok) throw new Error(data.error || "連線失敗");
+  if (!response.ok) {
+    const error = new Error(data.error || "連線失敗");
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
   return data;
 }
 
@@ -193,6 +199,63 @@ async function loadUsers() {
       </div></td></tr>`).join("")}</tbody></table>`;
   } catch (error) {
     box.innerHTML = `<div class="accounts-empty">${esc(error.message)}</div>`;
+  }
+}
+
+function renderBlockedWordChips(items) {
+  const chips = $("blockedWordChips");
+  const count = $("blockedWordsCount");
+  if (!chips || !count) return;
+  const list = items || [];
+  count.textContent = `${list.length} 個`;
+  state.blockedWords = list.map((item) => item.word || item);
+  if (!list.length) {
+    chips.innerHTML = `<div class="blocked-words-empty">目前沒有敏感詞</div>`;
+    return;
+  }
+  chips.innerHTML = list.map((item) => `<span class="blocked-word-chip">${esc(item.word)}<button type="button" data-blocked-id="${esc(item.id)}" aria-label="刪除 ${esc(item.word)}">×</button></span>`).join("");
+}
+
+async function loadBlockedWordsAdmin() {
+  const errorBox = $("blockedWordsError");
+  if (errorBox) {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+  }
+  try {
+    const data = await api("/api/admin/blocked-words");
+    renderBlockedWordChips(data.items || []);
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+    }
+  }
+}
+
+async function addBlockedWordsFromInput() {
+  const input = $("blockedWordInput");
+  const errorBox = $("blockedWordsError");
+  const text = input?.value || "";
+  if (errorBox) {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+  }
+  try {
+    const data = await api("/api/admin/blocked-words", {
+      method: "POST",
+      body: JSON.stringify({ text })
+    });
+    if (input) input.value = "";
+    renderBlockedWordChips(data.items || []);
+    toast(data.added?.length ? `已新增 ${data.added.length} 個敏感詞` : "這些敏感詞已經在清單裡");
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+    } else {
+      toast(error.message);
+    }
   }
 }
 
@@ -382,6 +445,7 @@ function renderChat() {
     send.disabled = true;
     $("attachBtn").disabled = true;
     renderAttachPreview();
+    syncBlockedComposer();
     renderDetail(null);
     return;
   }
@@ -412,6 +476,7 @@ function renderChat() {
   send.disabled = state.sending;
   $("attachBtn").disabled = state.sending;
   renderAttachPreview();
+  syncBlockedComposer();
   renderDetail(thread);
 }
 
@@ -658,6 +723,7 @@ async function refresh() {
     state.notificationUnread = Number(data.notificationUnread) || 0;
     state.roster = data.roster || state.roster;
     state.routing = data.routing || data.user?.routing || state.routing;
+    if (Array.isArray(data.blockedWords)) state.blockedWords = data.blockedWords;
     if (!state.viewReady) {
       state.region = state.routing.defaultView || "all";
       state.viewReady = true;
@@ -797,7 +863,28 @@ $("registerForm").addEventListener("submit", async (event) => {
   }
 });
 
-$("reloadUsers").addEventListener("click", () => loadUsers());
+$("reloadUsers").addEventListener("click", () => {
+  loadUsers();
+  loadBlockedWordsAdmin();
+});
+$("addBlockedWord")?.addEventListener("click", () => addBlockedWordsFromInput());
+$("blockedWordInput")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    addBlockedWordsFromInput();
+  }
+});
+$("blockedWordChips")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-blocked-id]");
+  if (!button) return;
+  try {
+    const data = await api(`/api/admin/blocked-words/${encodeURIComponent(button.dataset.blockedId)}`, { method: "DELETE" });
+    renderBlockedWordChips(data.items || []);
+    toast("已刪除敏感詞");
+  } catch (error) {
+    toast(error.message);
+  }
+});
 $("usersTable").addEventListener("change", async (event) => {
   const select = event.target.closest("select[data-roster-user]");
   if (!select) return;
@@ -1059,7 +1146,10 @@ $("nav").addEventListener("click", (event) => {
   if (dashboard) renderDashboard();
   if (collection) loadArrears().then(renderCollection).catch((error) => { $("collectionBody").innerHTML = `<tr><td colspan="12">${esc(error.message)}</td></tr>`; });
   if (knowledge) openKnowledgePage();
-  if (accounts) loadUsers();
+  if (accounts) {
+    loadUsers();
+    loadBlockedWordsAdmin();
+  }
   if (complaints) loadComplaints();
   if (repairs) loadRepairs();
   if (notifications) loadNotifications();
@@ -1363,10 +1453,56 @@ async function uploadAttachment(threadId, item) {
   });
 }
 
+function currentBlockedMatches(text) {
+  return window.BlockedWords?.findBlockedWords(text, state.blockedWords) || [];
+}
+
+function showBlockedHint(words) {
+  const hint = $("blockedHint");
+  const preview = $("blockedPreview");
+  const draft = $("draft");
+  if (!hint || !preview || !draft) return;
+  if (!words.length) {
+    hint.hidden = true;
+    hint.textContent = "";
+    preview.hidden = true;
+    preview.innerHTML = "";
+    draft.classList.remove("is-blocked");
+    return;
+  }
+  hint.hidden = false;
+  hint.textContent = window.BlockedWords.blockedHintText(words);
+  preview.hidden = false;
+  preview.innerHTML = window.BlockedWords.highlightBlockedHtml(draft.value, words);
+  draft.classList.add("is-blocked");
+}
+
+function syncBlockedComposer() {
+  const draft = $("draft");
+  const send = $("send");
+  if (!draft || !send) return [];
+  const words = currentBlockedMatches(draft.value);
+  showBlockedHint(words);
+  if (!draft.disabled) send.disabled = state.sending || words.length > 0;
+  return words;
+}
+
+function handleBlockedSendError(error) {
+  if (error?.status === 422 && error.data?.error === "blocked_words") {
+    const words = Array.isArray(error.data.words) ? error.data.words : [];
+    showBlockedHint(words);
+    if ($("send") && !$("draft")?.disabled) $("send").disabled = true;
+    return true;
+  }
+  return false;
+}
+
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = $("draft").value.trim();
   if ((!text && !state.attachment) || !state.selectedId || state.sending) return;
+  const blocked = syncBlockedComposer();
+  if (blocked.length) return;
   state.sending = true;
   $("send").disabled = true;
   $("attachBtn").disabled = true;
@@ -1382,15 +1518,16 @@ $("composer").addEventListener("submit", async (event) => {
     });
     $("draft").value = "";
     clearAttachment();
+    showBlockedHint([]);
     await refresh();
     await openThread(state.selectedId, false);
     toast(result.mode === "demo" ? "已記入對話。目前是本地示範，尚未送到 LINE。" : "已送到官方帳號");
   } catch (error) {
-    toast(error.message);
+    if (!handleBlockedSendError(error)) toast(error.message);
   } finally {
     state.sending = false;
-    $("send").disabled = false;
     $("attachBtn").disabled = !state.selectedId;
+    syncBlockedComposer();
   }
 });
 
@@ -1422,6 +1559,7 @@ $("draft").addEventListener("paste", (event) => {
   prepareAttachment(file).catch((error) => toast(error.message));
 });
 
+$("draft").addEventListener("input", () => syncBlockedComposer());
 $("draft").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -1436,11 +1574,18 @@ $("messages").addEventListener("click", async (event) => {
     return;
   }
   if (event.target.id !== "useSuggestion" || !state.selectedId) return;
+  const suggestion = state.detail?.thread?.suggestedReply || "";
+  const blocked = currentBlockedMatches(suggestion);
+  if (blocked.length) {
+    showBlockedHint(blocked);
+    toast(window.BlockedWords.blockedHintText(blocked));
+    return;
+  }
   try {
     await act(`/api/threads/${encodeURIComponent(state.selectedId)}/suggestion`, { assignee: agentName() });
     toast("草稿已送到官方帳號");
   } catch (error) {
-    toast(error.message);
+    if (!handleBlockedSendError(error)) toast(error.message);
   }
 });
 

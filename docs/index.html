@@ -228,6 +228,8 @@
                   <textarea id="draft" rows="2" placeholder="尚未選擇對話" aria-label="回覆內容" disabled></textarea>
                   <button class="btn primary" id="send" type="submit" disabled>送出</button>
                 </div>
+                <p class="blocked-hint" id="blockedHint" hidden></p>
+                <div class="blocked-preview" id="blockedPreview" hidden></div>
               </form>
               <div class="composer-hint">Enter 送出，Shift+Enter 換行。可附加圖片、影片或檔案，也可拖曳或貼上。</div>
             </section>
@@ -248,6 +250,19 @@
             <span class="badge b-gray">管理員</span>
           </div>
           <div class="card account-table-wrap" id="usersTable"></div>
+          <section class="card blocked-words-card" id="blockedWordsCard" aria-labelledby="blockedWordsTitle">
+            <div class="section-title">
+              <h3 id="blockedWordsTitle">敏感詞設定</h3>
+              <span class="muted" id="blockedWordsCount">0 個</span>
+            </div>
+            <p class="muted blocked-words-lead">客服回覆若含有這些用詞就不能送出。可一次新增多個，用逗號或換行分隔。</p>
+            <div class="blocked-words-add">
+              <textarea class="input" id="blockedWordInput" rows="2" maxlength="400" placeholder="例如：自己去查, 煩不煩" aria-label="新增敏感詞"></textarea>
+              <button class="btn primary" id="addBlockedWord" type="button">新增</button>
+            </div>
+            <p class="desk-error" id="blockedWordsError" hidden></p>
+            <div class="blocked-word-chips" id="blockedWordChips"></div>
+          </section>
         </section>
 
         <section class="page" id="complaintsPage" hidden>
@@ -418,6 +433,7 @@
     </div>
   </div>
   <div id="toast" role="status" hidden></div>
+  <script src="blocked-words.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

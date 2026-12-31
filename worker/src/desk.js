@@ -23,6 +23,16 @@ import {
   specialistByName
 } from "./roster.js";
 import { matchSensitiveKeywords, sensitiveCategoryLabel } from "./sensitive.js";
+import {
+  BLOCKED_WORD_MAX_CHARS,
+  DEFAULT_BLOCKED_WORDS,
+  blockedWordLength,
+  blockedWordsError,
+  cleanBlockedWord,
+  findBlockedWords,
+  normalizeForMatch,
+  parseBlockedWordInput
+} from "./blocked-words.js";
 import { BUILD_VERSION } from "./version.js";
 
 const HANDOFF = /轉人工|找客服|真人客服|客服人員|我要客訴|我要投訴/;
@@ -230,8 +240,33 @@ export class Desk extends DurableObject {
         Date.now() + HUMAN_IDLE_MS
       );
       this.migrateNormalThreads();
+      this.migrateBlockedWords();
       await this.scheduleAlarm();
     });
+  }
+
+  migrateBlockedWords() {
+    const existed = rows(this.ctx.storage.sql.exec(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'blocked_words'"
+    ))[0];
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS blocked_words (
+      id TEXT PRIMARY KEY,
+      word TEXT NOT NULL,
+      created_by TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`);
+    this.ctx.storage.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS blocked_words_word ON blocked_words(word)");
+    if (existed) return;
+    const now = Date.now();
+    for (const word of DEFAULT_BLOCKED_WORDS) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO blocked_words (id, word, created_by, created_at) VALUES (?, ?, ?, ?)",
+        crypto.randomUUID(),
+        word,
+        "system",
+        now
+      );
+    }
   }
 
   async register({ username, password, displayName }) {
@@ -514,8 +549,87 @@ export class Desk extends DurableObject {
       unread,
       flags: this.flags(),
       roster: publicRoster(),
-      routing
+      routing,
+      blockedWords: this.blockedWordList()
     };
+  }
+
+  blockedWordRows() {
+    return rows(this.ctx.storage.sql.exec(
+      "SELECT id, word, created_by, created_at FROM blocked_words ORDER BY created_at ASC, word ASC"
+    ));
+  }
+
+  blockedWordList() {
+    return this.blockedWordRows().map((row) => row.word);
+  }
+
+  listBlockedWords() {
+    const items = this.blockedWordRows().map((row) => ({
+      id: row.id,
+      word: row.word,
+      createdBy: row.created_by || "",
+      createdAt: row.created_at
+    }));
+    return { items, words: items.map((item) => item.word), count: items.length };
+  }
+
+  addBlockedWords(input, createdBy = "") {
+    const incoming = parseBlockedWordInput(input);
+    if (!incoming.length) throw Object.assign(new Error("請輸入要新增的敏感詞"), { status: 400 });
+    const existing = this.blockedWordRows();
+    const seen = new Set(existing.map((row) => normalizeForMatch(row.word)).filter(Boolean));
+    const added = [];
+    const skipped = [];
+    const now = Date.now();
+    const actor = String(createdBy || "").trim() || "admin";
+    for (const raw of incoming) {
+      const word = cleanBlockedWord(raw);
+      if (!word) continue;
+      if (blockedWordLength(word) > BLOCKED_WORD_MAX_CHARS) {
+        throw Object.assign(new Error("每個敏感詞最多 50 個字"), { status: 400 });
+      }
+      const key = normalizeForMatch(word);
+      if (!key) throw Object.assign(new Error("敏感詞不能只有空白或標點"), { status: 400 });
+      if (seen.has(key)) {
+        skipped.push(word);
+        continue;
+      }
+      const id = crypto.randomUUID();
+      this.ctx.storage.sql.exec(
+        "INSERT INTO blocked_words (id, word, created_by, created_at) VALUES (?, ?, ?, ?)",
+        id,
+        word,
+        actor,
+        now
+      );
+      seen.add(key);
+      added.push({ id, word, createdBy: actor, createdAt: now });
+    }
+    if (!added.length && !skipped.length) throw Object.assign(new Error("請輸入要新增的敏感詞"), { status: 400 });
+    return { ok: true, added, skipped, ...this.listBlockedWords() };
+  }
+
+  deleteBlockedWord(idOrWord) {
+    const key = String(idOrWord || "").trim();
+    if (!key) throw Object.assign(new Error("缺少要刪除的敏感詞"), { status: 400 });
+    const row = rows(this.ctx.storage.sql.exec(
+      "SELECT id, word FROM blocked_words WHERE id = ? OR word = ?",
+      key,
+      key
+    ))[0];
+    if (!row) throw Object.assign(new Error("找不到這個敏感詞"), { status: 404 });
+    this.ctx.storage.sql.exec("DELETE FROM blocked_words WHERE id = ?", row.id);
+    return { ok: true, id: row.id, word: row.word, ...this.listBlockedWords() };
+  }
+
+  matchStaffBlockedWords(text) {
+    return findBlockedWords(text, this.blockedWordList());
+  }
+
+  assertStaffTextAllowed(text) {
+    const words = this.matchStaffBlockedWords(text);
+    if (words.length) throw blockedWordsError(words);
   }
 
   inboxView(scope, user, view = "") {
@@ -579,6 +693,7 @@ export class Desk extends DurableObject {
     const body = cleanText(text);
     const attachmentId = String(extra.attachmentId || extra.attachment_id || "").trim();
     if (!body && !attachmentId) throw Object.assign(new Error("請輸入回覆內容或選擇要傳送的檔案"), { status: 400 });
+    this.assertStaffTextAllowed(body);
     const thread = this.thread(id);
     const name = cleanLabel(assignee) || "客服";
     const now = Date.now();
