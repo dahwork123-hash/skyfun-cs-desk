@@ -226,6 +226,7 @@
     nav.addEventListener("dragstart", (event) => {
       const item = event.target.closest(".nav-item");
       if (!item || item.hidden) return;
+      pointerDrag = null;
       markDragStart(item);
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", itemId(item));
@@ -253,7 +254,6 @@
 
   function bindPointerDrag() {
     nav.addEventListener("pointerdown", (event) => {
-      if (event.pointerType === "mouse") return;
       if (event.button) return;
       const item = event.target.closest(".nav-item");
       if (!item || item.hidden) return;
@@ -268,6 +268,7 @@
     });
 
     nav.addEventListener("pointermove", (event) => {
+      if (htmlDragId) return;
       if (!pointerDrag || event.pointerId !== pointerDrag.pointerId) return;
       const dx = event.clientX - pointerDrag.startX;
       const dy = event.clientY - pointerDrag.startY;
@@ -319,6 +320,10 @@
       commitOrder();
     });
   }
+
+  bindHtmlDrag();
+  bindPointerDrag();
+  bindKeyboard();
 
   nav.addEventListener("click", (event) => {
     if (!suppressClick) return;
