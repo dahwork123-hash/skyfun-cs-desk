@@ -1414,11 +1414,12 @@ export class Desk extends DurableObject {
   recordComplaint(thread, data, source, actor = "") {
     const now = Date.now();
     const customerText = data.customerText || this.lastCustomerText(thread.id);
+    const messageId = this.triggerMessageId(thread.id, customerText);
     const open = rows(this.ctx.storage.sql.exec(
       "SELECT * FROM complaints WHERE thread_id = ? AND status <> '已結案' ORDER BY created_at DESC LIMIT 1",
       thread.id
     ))[0];
-    const entry = { at: now, source, by: actor, level: data.level, category: data.category, summary: data.summary, customerText };
+    const entry = { at: now, source, by: actor, level: data.level, category: data.category, summary: data.summary, customerText, messageId };
 
     if (open && source === "grok") {
       const occurrences = Number(open.occurrences || 1) + 1;
@@ -1507,12 +1508,29 @@ export class Desk extends DurableObject {
     return row ? { level: row.level, category: row.category || "", summary: row.summary || "", status: row.status, occurrences: Number(row.occurrences) || 1 } : null;
   }
 
-  lastCustomerText(threadId) {
-    const row = rows(this.ctx.storage.sql.exec(
-      "SELECT text FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY at DESC LIMIT 1",
+  lastCustomerMessage(threadId) {
+    return rows(this.ctx.storage.sql.exec(
+      "SELECT id, text FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY at DESC, id DESC LIMIT 1",
       threadId
-    ))[0];
+    ))[0] || null;
+  }
+
+  lastCustomerText(threadId) {
+    const row = this.lastCustomerMessage(threadId);
     return row ? String(row.text || "").slice(0, 2000) : "";
+  }
+
+  triggerMessageId(threadId, customerText) {
+    const text = String(customerText || "").trim();
+    if (text) {
+      const matched = rows(this.ctx.storage.sql.exec(
+        "SELECT id FROM messages WHERE thread_id = ? AND role = 'user' AND text = ? ORDER BY at DESC, id DESC LIMIT 1",
+        threadId,
+        text
+      ))[0];
+      if (matched) return matched.id;
+    }
+    return this.lastCustomerMessage(threadId)?.id || "";
   }
 
   listComplaints(filters = {}) {
@@ -1529,15 +1547,21 @@ export class Desk extends DurableObject {
     const complaints = rows(this.ctx.storage.sql.exec(sql, ...args))
       .map(publicComplaint)
       .filter((item) => !allowed || allowed.has(item.threadId));
-    const counts = { S: 0, A: 0, B: 0, C: 0, open: 0 };
+    const counts = { S: 0, A: 0, B: 0, C: 0, open: 0, 待處理: 0, 處理中: 0, 已結案: 0, all: 0 };
     const scoped = SCOPES.includes(filters.scope);
+    const levelFilter = LEVELS.includes(filters.level) ? filters.level : "";
     for (const row of rows(this.ctx.storage.sql.exec(
-      "SELECT thread_id, level FROM complaints WHERE status <> '已結案'" + (scoped ? " AND scope = ?" : ""),
+      "SELECT thread_id, level, status FROM complaints" + (scoped ? " WHERE scope = ?" : ""),
       ...(scoped ? [filters.scope] : [])
     ))) {
       if (allowed && !allowed.has(row.thread_id)) continue;
-      counts[row.level] = (counts[row.level] || 0) + 1;
-      counts.open += 1;
+      if (row.status !== "已結案") {
+        counts[row.level] = (counts[row.level] || 0) + 1;
+        counts.open += 1;
+      }
+      if (levelFilter && row.level !== levelFilter) continue;
+      if (COMPLAINT_STATUSES.includes(row.status)) counts[row.status] += 1;
+      counts.all += 1;
     }
     return { complaints, counts, deadlineDefaults: LEVEL_DEADLINE_HOURS };
   }
@@ -3364,10 +3388,20 @@ function publicComplaint(row) {
     occurrences: Number(row.occurrences) || 1,
     repeat: Boolean(row.repeat_flag),
     history: parseHistory(row.history),
+    triggerMessageIds: complaintTriggerIds(row),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     closedAt: row.closed_at || null
   };
+}
+
+function complaintTriggerIds(row) {
+  const ids = [];
+  for (const item of parseHistory(row.history)) {
+    const id = String(item?.messageId || "").trim();
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
 }
 
 const REPAIR_STATUSES = ["待處理", "已建檔"];
