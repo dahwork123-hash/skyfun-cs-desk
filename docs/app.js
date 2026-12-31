@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "2026-12-31.4";
+const FRONTEND_VERSION = "2026-12-31.6";
 const PRODUCTION_API = "https://skyfun-cs-desk.jeff54317.workers.dev";
 const PRODUCTION_WORKER_HOST = "skyfun-cs-desk.jeff54317.workers.dev";
 
@@ -127,7 +127,10 @@ async function api(path, options = {}) {
 
 function syncMessagesLayout() {
   const onMessages = !$("app").hidden && !$("messagesPage").hidden;
+  const onComplaints = !$("app").hidden && !$("complaintsPage").hidden;
   document.body.classList.toggle("desk-messages", onMessages);
+  document.body.classList.toggle("desk-complaints", onComplaints);
+  if (typeof window.csRestoreLayout === "function") window.csRestoreLayout();
 }
 
 function showLogin(message = "") {
@@ -241,6 +244,7 @@ function applyUser(user) {
     if (avatar) avatar.textContent = name.slice(0, 1) || "客";
   }
   syncUserChip();
+  if (typeof restoreComplaintTab === "function") restoreComplaintTab();
   window.dispatchEvent(new Event("cs-user-changed"));
   if (!admin && !$("accountsPage").hidden) $("nav").querySelector('[data-page="messages"]').click();
 }
@@ -536,15 +540,6 @@ function sensitiveBadge(thread) {
   return thread?.sensitive ? `<span class="badge b-red">敏感</span>` : "";
 }
 
-function subtitleCopy() {
-  if (state.status === "human") {
-    return state.scope === "業務件"
-      ? "房東、房客與新客戶的業務件轉人工對話；由業務人員依區域分流回應"
-      : "房東、房客與新客戶的公司件轉人工對話；依角色與負責區域分流回應";
-  }
-  return "目前查看正在由 AI 自動回答與引導的對話";
-}
-
 function threadOwner(thread) {
   return thread.claimedBy || thread.assignee || "";
 }
@@ -637,9 +632,11 @@ function renderCounts() {
   $("unreadBusiness").textContent = business;
   const ready = state.flags.line && state.flags.grok;
   const live = $("liveBadge");
-  live.textContent = ready ? "官方帳號已接上" : "接線尚未完成";
-  live.className = ready ? "badge b-green" : "badge b-orange";
-  live.title = ready ? "官方帳號與 AI 已接上" : "接線尚未完成";
+  if (live) {
+    live.textContent = ready ? "官方帳號已接上" : "接線尚未完成";
+    live.className = ready ? "badge b-green" : "badge b-orange";
+    live.title = ready ? "官方帳號與 AI 已接上" : "接線尚未完成";
+  }
   $("seedBtn").hidden = !state.flags.demo;
   if ($("settings").classList.contains("show")) $("modalBody").innerHTML = settingsHtml();
 }
@@ -691,21 +688,24 @@ function renderChat() {
   const draft = $("draft");
   const send = $("send");
   if (!thread) {
+    $("split")?.classList.remove("detail-open");
     $("chatTitle").textContent = "尚未選擇對話";
-    $("chatMeta").textContent = "請先從左側選擇聊天";
+    $("chatMeta").textContent = "";
     $("chatStatus").className = "badge b-gray";
     $("chatStatus").textContent = "訊息中心";
     $("deleteThread").hidden = true;
-    box.innerHTML = `<div class="message-chat-empty"><div><div class="empty-icon">◎</div><strong>尚未選擇對話</strong><div>選擇左側訊息後，這裡會顯示完整聊天紀錄。</div></div></div>`;
+    box.innerHTML = `<div class="message-chat-empty"><div><strong>請從左側選擇對話</strong></div></div>`;
     draft.placeholder = "尚未選擇對話";
     draft.disabled = true;
     send.disabled = true;
     $("attachBtn").disabled = true;
     renderAttachPreview();
     syncBlockedComposer();
-    renderDetail(null);
+    $("detail").innerHTML = "";
+    if (typeof window.csRestoreLayout === "function") window.csRestoreLayout();
     return;
   }
+  $("split")?.classList.add("detail-open");
   const look = visual(thread);
   $("chatTitle").innerHTML = `${esc(thread.displayName)}｜${esc(countyLabel(thread))} ${levelBadge(thread.complaintLevel)} ${sensitiveBadge(thread)}`;
   $("chatMeta").textContent = threadOwner(thread) ? `負責人員：${threadOwner(thread)}` : "公司回覆會從這裡送到官方帳號";
@@ -735,6 +735,8 @@ function renderChat() {
   renderAttachPreview();
   syncBlockedComposer();
   renderDetail(thread);
+  if (typeof window.csRestoreLayout === "function") window.csRestoreLayout();
+  else if (typeof window.csRestoreDetailLayout === "function") window.csRestoreDetailLayout();
 }
 
 function publicMediaUrl(path) {
@@ -955,7 +957,6 @@ function openMessages(status) {
   if (status) {
     state.status = status;
     document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item.dataset.status === status));
-    $("subtitle").textContent = subtitleCopy();
     if (state.detail?.thread && threadStatus(state.detail.thread) !== state.status) {
       state.selectedId = "";
       state.detail = null;
@@ -1520,7 +1521,6 @@ $("scopeSwitch").addEventListener("click", async (event) => {
   state.scope = button.dataset.scope;
   document.querySelectorAll("#scopeSwitch button").forEach((item) => item.classList.toggle("active", item === button));
   setScopeLabel(state.scope);
-  $("subtitle").textContent = subtitleCopy();
   if (complaintsVisible()) loadComplaints();
   if (repairsVisible()) loadRepairs();
   state.selectedId = "";
@@ -1540,7 +1540,6 @@ $("statusSwitch").addEventListener("click", (event) => {
   if (!button) return;
   state.status = button.dataset.status;
   document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item === button));
-  $("subtitle").textContent = subtitleCopy();
   if (state.detail?.thread && threadStatus(state.detail.thread) !== state.status) {
     state.selectedId = "";
     state.detail = null;
@@ -2105,14 +2104,18 @@ if (state.token) {
   renderChat();
 }
 
+restoreComplaintTab();
+
 // ---------- 客訴件紀錄 ----------
 const COMPLAINT_LEVELS = ["S", "A", "B", "C"];
 const COMPLAINT_STATUSES = ["待處理", "處理中", "已結案"];
 state.complaints = [];
 state.complaintCounts = {};
 state.complaintLevel = "";
-state.complaintStatus = "";
+state.complaintTab = "待處理";
+state.complaintStatus = "待處理";
 state.complaintsLoaded = false;
+state.openComplaints = {};
 
 function levelBadge(level) {
   if (level !== "S" && level !== "A" && level !== "B" && level !== "C") return "";
@@ -2151,6 +2154,48 @@ function complaintsVisible() {
   return !$("complaintsPage").hidden;
 }
 
+const COMPLAINT_TABS = ["待處理", "處理中", "已結案", "全部"];
+
+function complaintTabStorageKey() {
+  return "csComplaintTab:" + (state.user?.username || document.body.dataset.deskUser || "guest");
+}
+
+function restoreComplaintTab() {
+  let tab = "待處理";
+  try {
+    const saved = localStorage.getItem(complaintTabStorageKey());
+    if (COMPLAINT_TABS.includes(saved)) tab = saved;
+  } catch { /* ignore broken storage */ }
+  state.complaintTab = tab;
+  state.complaintStatus = tab === "全部" ? "" : tab;
+  syncComplaintTabs();
+}
+
+function saveComplaintTab(tab) {
+  state.complaintTab = tab;
+  state.complaintStatus = tab === "全部" ? "" : tab;
+  try { localStorage.setItem(complaintTabStorageKey(), tab); } catch { /* ignore quota */ }
+  syncComplaintTabs();
+}
+
+function syncComplaintTabs() {
+  const counts = state.complaintCounts || {};
+  const map = {
+    待處理: counts["待處理"] || 0,
+    處理中: counts["處理中"] || 0,
+    已結案: counts["已結案"] || 0,
+    全部: counts.all || 0
+  };
+  document.querySelectorAll("#complaintStatusTabs [data-complaint-tab]").forEach((button) => {
+    const tab = button.dataset.complaintTab;
+    const active = tab === state.complaintTab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+    const count = button.querySelector(".count");
+    if (count) count.textContent = String(map[tab] ?? 0);
+  });
+}
+
 async function loadComplaints() {
   const box = $("complaintsTable");
   const params = new URLSearchParams({ scope: state.scope });
@@ -2167,9 +2212,60 @@ async function loadComplaints() {
   }
 }
 
+function complaintTriggerSet(complaint, messages) {
+  const ids = new Set((complaint.triggerMessageIds || []).filter(Boolean));
+  const texts = new Set();
+  if (complaint.customerText) texts.add(String(complaint.customerText).trim());
+  for (const item of complaint.history || []) {
+    if (item?.messageId) ids.add(String(item.messageId));
+    if (item?.customerText) texts.add(String(item.customerText).trim());
+  }
+  for (const message of messages || []) {
+    if (message.role === "user" && texts.has(String(message.text || "").trim())) ids.add(message.id);
+    if (message.role === "system" && /客訴/.test(message.text || "") && Math.abs((message.at || 0) - (complaint.createdAt || 0)) < 8000) {
+      ids.add(message.id);
+    }
+  }
+  return ids;
+}
+
+function complaintThreadHtml(complaint) {
+  const open = state.openComplaints[complaint.id];
+  if (!open) return "";
+  if (open.status === "loading") {
+    return '<div class="complaint-thread-panel"><div class="complaint-thread-empty">正在載入對話…</div></div>';
+  }
+  if (open.status === "error") {
+    return '<div class="complaint-thread-panel"><div class="complaint-thread-empty">' + esc(open.error || "無法載入對話") + "</div></div>";
+  }
+  const thread = open.data?.thread || {};
+  const messages = open.data?.messages || [];
+  const triggers = complaintTriggerSet(complaint, messages);
+  const rows = messages.map((message) => {
+    const trigger = triggers.has(message.id) ? " is-trigger" : "";
+    if (message.role === "system") {
+      return `<div class="system-line${trigger}">${esc(staffVisibleText(message.text))}</div>`;
+    }
+    const mine = message.role === "agent" || message.role === "ai";
+    const who = message.role === "ai" ? "AI" : message.sender || (mine ? "客服" : (thread.displayName || "客人"));
+    return `<div class="bubble-row${mine ? " me" : ""}${trigger}" data-message-id="${esc(message.id)}"><div class="bubble">${bubbleBody(message)}</div><span class="bubble-meta">${esc(who)} · ${esc(dateTime(message.at))}</span></div>`;
+  }).join("");
+  return `<div class="complaint-thread-panel">
+    <div class="complaint-thread-head">
+      <b>${esc(thread.displayName || complaint.displayName || "對話內容")}</b>
+      <a href="#" data-goto-thread="${esc(complaint.threadId)}" data-thread-scope="${esc(complaint.scope || "")}">前往訊息中心</a>
+    </div>
+    <div class="complaint-thread-scroll" data-thread-scroll="${esc(complaint.id)}">
+      <div class="thread">${rows || '<div class="system-line">這段對話還沒有訊息</div>'}</div>
+    </div>
+    <div class="split-handle split-handle-row" data-thread-split="${esc(complaint.id)}" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="調整對話預覽高度" aria-valuemin="140" aria-valuemax="560" title="拖曳調整高度，雙擊還原"></div>
+  </div>`;
+}
+
 function renderComplaints() {
   const counts = state.complaintCounts || {};
   $("complaintOpenBadge").textContent = "未結案 " + (counts.open || 0) + " 件";
+  syncComplaintTabs();
   $("complaintCounts").innerHTML = COMPLAINT_LEVELS.map((lv) =>
     '<button type="button" class="count-chip' + (state.complaintLevel === lv ? " active" : "") + '" data-level="' + lv + '">' + levelBadge(lv) + "<b>" + (counts[lv] || 0) + "</b></button>"
   ).join("");
@@ -2183,6 +2279,7 @@ function renderComplaints() {
     "<th>等級</th><th>類別</th><th>摘要</th><th>客戶</th><th>記入時間</th><th>回覆期限</th><th>需結案時間</th><th>狀態</th><th>負責人</th><th>操作</th>" +
     "</tr></thead><tbody>" + list.map((c) => {
       const summary = c.summary || c.customerText || "—";
+      const opened = Boolean(state.openComplaints[c.id]);
       return '<tr data-id="' + esc(c.id) + '"' + (c.status === "已結案" ? ' class="is-closed"' : "") + ">" +
         "<td>" + levelBadge(c.level) + (c.repeat || c.occurrences > 1 ? '<small class="repeat-tag">再次客訴' + (c.occurrences > 1 ? " ×" + c.occurrences : "") + "</small>" : "") + "</td>" +
         "<td>" + esc(c.category || "—") + "</td>" +
@@ -2197,10 +2294,37 @@ function renderComplaints() {
           COMPLAINT_STATUSES.map((s) => "<option" + (s === c.status ? " selected" : "") + ">" + s + "</option>").join("") + "</select></td>" +
         "<td>" + esc(c.assignee || "尚未指定") + "</td>" +
         '<td><div class="row-actions">' +
-          '<button class="btn ghost btn-sm" type="button" data-open-thread="' + esc(c.threadId) + '" data-thread-scope="' + esc(c.scope) + '">開啟對話</button>' +
+          '<button class="btn ghost btn-sm" type="button" data-open-thread="' + esc(c.threadId) + '" data-complaint-id="' + esc(c.id) + '" data-thread-scope="' + esc(c.scope) + '" aria-expanded="' + (opened ? "true" : "false") + '">' + (opened ? "收合對話" : "開啟對話") + "</button>" +
           '<button class="btn ghost btn-sm" type="button" data-complaint-edit="' + esc(c.id) + '">處理</button>' +
-        "</div></td></tr>";
+        "</div></td></tr>" +
+        (opened ? '<tr class="complaint-thread-row" data-thread-row="' + esc(c.id) + '"><td colspan="10">' + complaintThreadHtml(c) + "</td></tr>" : "");
     }).join("") + "</tbody></table>";
+  box.querySelectorAll(".complaint-thread-scroll").forEach((panel) => {
+    hydrateChatImages(panel);
+    const trigger = panel.querySelector(".is-trigger");
+    if (trigger) trigger.scrollIntoView({ block: "nearest" });
+    else panel.scrollTop = panel.scrollHeight;
+  });
+  if (typeof window.csRestoreThreadLayout === "function") window.csRestoreThreadLayout();
+}
+
+async function toggleComplaintThread(complaintId, threadId) {
+  if (state.openComplaints[complaintId]) {
+    delete state.openComplaints[complaintId];
+    renderComplaints();
+    return;
+  }
+  state.openComplaints[complaintId] = { status: "loading" };
+  renderComplaints();
+  try {
+    const data = await api("/api/threads/" + encodeURIComponent(threadId));
+    if (!state.openComplaints[complaintId]) return;
+    state.openComplaints[complaintId] = { status: "ready", data };
+  } catch (error) {
+    if (!state.openComplaints[complaintId]) return;
+    state.openComplaints[complaintId] = { status: "error", error: error.message };
+  }
+  renderComplaints();
 }
 
 async function updateComplaint(id, patch) {
@@ -2238,7 +2362,6 @@ async function openThreadFromComplaint(threadId, scope) {
   if (thread && threadStatus(thread) !== state.status) {
     state.status = threadStatus(thread);
     document.querySelectorAll("#statusSwitch button").forEach((item) => item.classList.toggle("active", item.dataset.status === threadStatus(thread)));
-    $("subtitle").textContent = subtitleCopy();
     listSignature = "";
   }
   $("nav").querySelector('[data-page="messages"]').click();
@@ -2248,7 +2371,12 @@ async function openThreadFromComplaint(threadId, scope) {
 
 $("reloadComplaints").addEventListener("click", () => loadComplaints());
 $("complaintLevel").addEventListener("change", (event) => { state.complaintLevel = event.target.value; loadComplaints(); });
-$("complaintStatus").addEventListener("change", (event) => { state.complaintStatus = event.target.value; loadComplaints(); });
+$("complaintStatusTabs").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-complaint-tab]");
+  if (!button) return;
+  saveComplaintTab(button.dataset.complaintTab);
+  loadComplaints();
+});
 $("complaintCounts").addEventListener("click", (event) => {
   const chip = event.target.closest("[data-level]");
   if (!chip) return;
@@ -2268,9 +2396,20 @@ $("complaintsTable").addEventListener("change", async (event) => {
   }
 });
 $("complaintsTable").addEventListener("click", (event) => {
+  const image = event.target.closest("img.bubble-image");
+  if (image?.src) {
+    window.open(image.src, "_blank", "noopener");
+    return;
+  }
+  const jump = event.target.closest("[data-goto-thread]");
+  if (jump) {
+    event.preventDefault();
+    openThreadFromComplaint(jump.dataset.gotoThread, jump.dataset.threadScope).catch((error) => toast(error.message));
+    return;
+  }
   const open = event.target.closest("[data-open-thread]");
   if (open) {
-    openThreadFromComplaint(open.dataset.openThread, open.dataset.threadScope).catch((error) => toast(error.message));
+    toggleComplaintThread(open.dataset.complaintId, open.dataset.openThread).catch((error) => toast(error.message));
     return;
   }
   const edit = event.target.closest("[data-complaint-edit]");

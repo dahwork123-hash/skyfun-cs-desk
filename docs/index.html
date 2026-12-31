@@ -181,41 +181,33 @@
             <div class="collection-pager" id="collectionPager"></div>
           </div>
         </section>
-        <section class="page" id="messagesPage" aria-labelledby="page-title">
-          <div class="page-header">
-            <div>
-              <h2 id="page-title">訊息中心</h2>
-              <div class="sub" id="subtitle">房東、房客與新客戶的公司件轉人工對話；依角色與負責區域分流回應</div>
-            </div>
-            <div class="message-legend">
-              <span><i class="legend-dot dot-human"></i>轉人工中</span>
-              <span><i class="legend-dot dot-ai"></i>AI 問答中</span>
-            </div>
-          </div>
-          <div class="scope-banner">
-            <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
-            <span class="badge b-gray" id="liveBadge">等待連線</span>
-          </div>
+        <section class="page" id="messagesPage" aria-label="訊息中心">
           <div class="scope-hint" id="scopeHint" hidden></div>
-          <div class="routing-rule" aria-label="等待規則">
-            <span class="rule-chip"><i class="rule-swatch swatch-normal"></i>0–2 分鐘：等待接案</span>
-            <span class="rule-chip"><i class="rule-swatch swatch-yellow"></i>3 分鐘：再次提醒</span>
-            <span class="rule-chip"><i class="rule-swatch swatch-red"></i>5 分鐘：尚未接手</span>
-            <span class="rule-chip"><i class="rule-swatch swatch-green"></i>已由專人接手</span>
-            <label class="region-filter">分流區域
-              <select id="region" aria-label="分流區域">
-                <option value="mine">我的區域</option>
-                <option value="public">公共區</option>
-                <option value="all">全部</option>
-              </select>
-            </label>
-          </div>
           <div class="message-toolbar">
             <div class="message-status-switch" id="statusSwitch" role="radiogroup" aria-label="對話狀態">
               <button type="button" class="active" data-status="human">轉人工中 <span class="count" id="countHuman">0</span></button>
               <button type="button" data-status="ai">AI 問答中 <span class="count" id="countAi">0</span></button>
             </div>
+            <div class="legend-info-wrap">
+              <button type="button" class="legend-info" id="messageLegendInfo" aria-label="對話顏色與等待規則說明" aria-describedby="messageLegendTip">ⓘ</button>
+              <div class="legend-tip" id="messageLegendTip" role="tooltip">
+                <div><i class="legend-dot dot-human"></i>轉人工中</div>
+                <div><i class="legend-dot dot-ai"></i>AI 問答中</div>
+                <div><i class="rule-swatch swatch-normal"></i>0–2 分鐘：等待接案</div>
+                <div><i class="rule-swatch swatch-yellow"></i>3 分鐘：再次提醒</div>
+                <div><i class="rule-swatch swatch-red"></i>5 分鐘：尚未接手</div>
+                <div><i class="rule-swatch swatch-green"></i>已由專人接手</div>
+              </div>
+            </div>
             <div class="actions">
+              <label class="region-filter">分流區域
+                <select id="region" aria-label="分流區域">
+                  <option value="mine">我的區域</option>
+                  <option value="public">公共區</option>
+                  <option value="all">全部</option>
+                </select>
+              </label>
+              <span class="badge b-gray" id="liveBadge">等待連線</span>
               <select id="sort" aria-label="排序">
                 <option value="latest">最新訊息優先</option>
                 <option value="wait">等待時間最久</option>
@@ -243,6 +235,7 @@
                 <button class="btn ghost btn-sm btn-delete-thread" id="deleteThread" type="button" hidden>刪除案件</button>
               </div>
               <div class="messages" id="messages" tabindex="0" role="region" aria-label="對話內容"></div>
+              <div class="split-handle split-handle-row" id="splitHandleComposer" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="調整回覆區高度" aria-valuemin="88" aria-valuemax="420" aria-valuenow="132" title="拖曳調整高度，雙擊還原"></div>
               <form class="chat-input" id="composer">
                 <div class="composer-attach" id="attachPreview" hidden></div>
                 <div class="composer-row">
@@ -301,42 +294,49 @@
             <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
             <span class="badge b-gray" id="complaintOpenBadge">未結案 0 件</span>
           </div>
-          <div class="card complaint-legend" aria-label="客訴分級說明">
-            <div class="section-title"><h3>客訴分級</h3><span class="muted">AI 會依客人訊息自動分級，客服也可以在訊息中心手動調整</span></div>
-            <table class="legend-table">
-              <thead><tr><th>等級</th><th>適用情境（例）</th><th>回覆期限</th><th>需結案時間</th></tr></thead>
-              <tbody>
-                <tr><td><span class="lv lv-S">S級</span></td><td>涉及住都中心/公會申訴、重大爭議、高風險法務或媒體風險案件</td><td>2 小時</td><td>24 小時</td></tr>
-                <tr><td><span class="lv lv-A">A級</span></td><td>重大損失、嚴重服務疏失、重複/升級客訴</td><td>2 小時</td><td>48 小時</td></tr>
-                <tr><td><span class="lv lv-B">B級</span></td><td>業務服務爭議、處理延遲、補件/行政爭議</td><td>2 小時</td><td>72 小時（3 天）</td></tr>
-                <tr><td><span class="lv lv-C">C級</span></td><td>一般服務不滿、回覆效率、溝通協調等</td><td>2 小時</td><td>120 小時（5 天）</td></tr>
-              </tbody>
-            </table>
-            <p class="legend-note">※ 回覆期限一律 2 小時。需結案時間從記入客訴起算，為預設值，客服可自行調整。同一位客人再次客訴時，等級至少列為 A級。</p>
-          </div>
-          <div class="complaint-toolbar">
-            <div class="complaint-counts" id="complaintCounts"></div>
-            <div class="actions">
-              <label class="region-filter">等級
-                <select id="complaintLevel" aria-label="客訴等級">
-                  <option value="">全部等級</option>
-                  <option value="S">S級</option>
-                  <option value="A">A級</option>
-                  <option value="B">B級</option>
-                  <option value="C">C級</option>
-                </select>
-              </label>
-              <label class="region-filter">狀態
-                <select id="complaintStatus" aria-label="客訴狀態">
-                  <option value="">全部狀態</option>
-                  <option>待處理</option>
-                  <option>處理中</option>
-                  <option>已結案</option>
-                </select>
-              </label>
+          <div class="card complaint-legend" id="complaintLegend" aria-label="客訴分級說明">
+            <div class="section-title">
+              <h3>客訴分級</h3>
+              <span class="muted">AI 會依客人訊息自動分級，客服也可以在訊息中心手動調整</span>
+              <button type="button" class="panel-toggle" id="complaintLegendToggle" aria-expanded="true" aria-controls="complaintLegendBody">收合</button>
+            </div>
+            <div class="panel-body" id="complaintLegendBody">
+              <table class="legend-table">
+                <thead><tr><th>等級</th><th>適用情境（例）</th><th>回覆期限</th><th>需結案時間</th></tr></thead>
+                <tbody>
+                  <tr><td><span class="lv lv-S">S級</span></td><td>涉及住都中心/公會申訴、重大爭議、高風險法務或媒體風險案件</td><td>2 小時</td><td>24 小時</td></tr>
+                  <tr><td><span class="lv lv-A">A級</span></td><td>重大損失、嚴重服務疏失、重複/升級客訴</td><td>2 小時</td><td>48 小時</td></tr>
+                  <tr><td><span class="lv lv-B">B級</span></td><td>業務服務爭議、處理延遲、補件/行政爭議</td><td>2 小時</td><td>72 小時（3 天）</td></tr>
+                  <tr><td><span class="lv lv-C">C級</span></td><td>一般服務不滿、回覆效率、溝通協調等</td><td>2 小時</td><td>120 小時（5 天）</td></tr>
+                </tbody>
+              </table>
+              <p class="legend-note">※ 回覆期限一律 2 小時。需結案時間從記入客訴起算，為預設值，客服可自行調整。同一位客人再次客訴時，等級至少列為 A級。</p>
             </div>
           </div>
-          <div class="card account-table-wrap" id="complaintsTable"></div>
+          <div class="split-handle split-handle-row" id="splitHandleLegend" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="調整客訴分級說明高度" aria-valuemin="88" aria-valuemax="420" aria-valuenow="220" title="拖曳調整高度，雙擊還原"></div>
+          <div class="complaint-list-pane">
+            <div class="complaint-status-tabs" id="complaintStatusTabs" role="tablist" aria-label="客訴狀態">
+              <button type="button" class="active" role="tab" aria-selected="true" data-complaint-tab="待處理">待處理 <span class="count" id="countComplaintPending">0</span></button>
+              <button type="button" role="tab" aria-selected="false" data-complaint-tab="處理中">處理中 <span class="count" id="countComplaintWorking">0</span></button>
+              <button type="button" role="tab" aria-selected="false" data-complaint-tab="已結案">已結案 <span class="count" id="countComplaintClosed">0</span></button>
+              <button type="button" role="tab" aria-selected="false" data-complaint-tab="全部">全部 <span class="count" id="countComplaintAll">0</span></button>
+            </div>
+            <div class="complaint-toolbar">
+              <div class="complaint-counts" id="complaintCounts"></div>
+              <div class="actions">
+                <label class="region-filter">等級
+                  <select id="complaintLevel" aria-label="客訴等級">
+                    <option value="">全部等級</option>
+                    <option value="S">S級</option>
+                    <option value="A">A級</option>
+                    <option value="B">B級</option>
+                    <option value="C">C級</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="card account-table-wrap" id="complaintsTable"></div>
+          </div>
         </section>
 
         <section class="page" id="repairsPage" hidden>
