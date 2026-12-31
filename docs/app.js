@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "2026-12-31.3";
+const FRONTEND_VERSION = "2026-12-31.4";
 const PRODUCTION_API = "https://skyfun-cs-desk.jeff54317.workers.dev";
 const PRODUCTION_WORKER_HOST = "skyfun-cs-desk.jeff54317.workers.dev";
 
@@ -247,6 +247,14 @@ function applyUser(user) {
 
 const USER_STATUS = { pending: "待核准", approved: "已核准", disabled: "已停用" };
 const ROLE_LABELS = { staff: "區域客服", supervisor: "區域主管", admin: "管理員" };
+const COUNTY_GROUPS = [
+  { key: "north", label: "北部", counties: ["基隆市", "臺北市", "新北市", "桃園市", "新竹縣", "新竹市", "宜蘭縣"] },
+  { key: "central", label: "中部", counties: ["苗栗縣", "臺中市", "彰化縣", "南投縣", "雲林縣"] },
+  { key: "south", label: "南部", counties: ["嘉義縣", "嘉義市", "臺南市", "高雄市", "屏東縣"] },
+  { key: "east", label: "東部", counties: ["花蓮縣", "臺東縣"] },
+  { key: "islands", label: "離島", counties: ["澎湖縣", "金門縣", "連江縣"] }
+];
+const countyPickerState = { username: "", selected: new Set(), anchor: null };
 
 function roleLabel(role) {
   return ROLE_LABELS[role] || ROLE_LABELS.staff;
@@ -270,8 +278,151 @@ function renderScopeHint() {
   box.textContent = text;
 }
 
+function groupedCounties() {
+  const allowed = new Set(state.roster.counties || []);
+  return COUNTY_GROUPS.map((group) => ({
+    ...group,
+    counties: group.counties.filter((county) => !allowed.size || allowed.has(county))
+  })).filter((group) => group.counties.length);
+}
+
+function allPickerCounties() {
+  return groupedCounties().flatMap((group) => group.counties);
+}
+
+function parseCountyDataset(node) {
+  try {
+    const value = JSON.parse(node?.dataset.counties || "[]");
+    return Array.isArray(value) ? value.filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function selectedCountiesForUser(username) {
+  const cell = $("usersTable").querySelector(`[data-counties-user="${CSS.escape(username)}"]`);
+  return parseCountyDataset(cell);
+}
+
+function countyCellHtml(user) {
+  const enabled = user.role === "supervisor";
+  const selected = user.supervisorCounties || [];
+  const chips = selected.length
+    ? selected.map((county) => `<span class="county-chip">${esc(county)}</span>`).join("")
+    : `<span class="county-unset">未設定</span>`;
+  const hint = enabled ? "" : `<span class="county-role-hint">僅區域主管可設定</span>`;
+  return `<div class="county-cell${enabled ? "" : " is-disabled"}" data-counties-user="${esc(user.username)}" data-counties="${esc(JSON.stringify(selected))}" title="${enabled ? "設定主管縣市" : "僅區域主管可設定主管縣市"}">
+    <div class="county-chip-list">${chips}</div>
+    <button class="btn ghost btn-sm" type="button" data-open-counties="${esc(user.username)}" ${enabled ? "" : "disabled"} aria-haspopup="dialog" aria-expanded="false">選擇</button>
+    ${hint}
+  </div>`;
+}
+
+function countyPickerIsOpen() {
+  return Boolean($("countyPicker") && !$("countyPicker").hidden);
+}
+
+function renderCountyPicker() {
+  const body = $("countyPickerBody");
+  if (!body) return;
+  const selected = countyPickerState.selected;
+  body.innerHTML = groupedCounties().map((group) => {
+    const allOn = group.counties.every((county) => selected.has(county));
+    const someOn = group.counties.some((county) => selected.has(county));
+    return `<section class="county-group">
+      <div class="county-group-head">
+        <strong>${esc(group.label)}</strong>
+        <button type="button" class="county-group-toggle${allOn ? " is-on" : someOn ? " is-partial" : ""}" data-county-group="${esc(group.key)}" aria-pressed="${allOn ? "true" : "false"}">${allOn ? "取消全選" : "全選此區"}</button>
+      </div>
+      <div class="county-pick-chips">
+        ${group.counties.map((county) => `<button type="button" class="county-pick-chip${selected.has(county) ? " is-on" : ""}" data-county-pick="${esc(county)}" role="checkbox" aria-checked="${selected.has(county) ? "true" : "false"}">${esc(county)}</button>`).join("")}
+      </div>
+    </section>`;
+  }).join("");
+}
+
+function placeCountyPicker() {
+  const panel = $("countyPickerPanel");
+  const picker = $("countyPicker");
+  if (!panel || !picker || picker.hidden) return;
+  const mobile = window.innerWidth <= 780;
+  picker.classList.toggle("is-sheet", mobile);
+  if (mobile) {
+    panel.style.left = "";
+    panel.style.top = "";
+    panel.style.width = "";
+    return;
+  }
+  const rect = countyPickerState.anchor?.getBoundingClientRect?.() || { left: 24, bottom: 80, top: 80 };
+  const width = Math.min(440, window.innerWidth - 24);
+  panel.style.width = `${width}px`;
+  let left = rect.left;
+  if (left + width > window.innerWidth - 12) left = window.innerWidth - width - 12;
+  panel.style.left = `${Math.max(12, left)}px`;
+  panel.style.top = "12px";
+  const height = panel.offsetHeight;
+  let top = rect.bottom + 8;
+  if (top + height > window.innerHeight - 12) top = Math.max(12, rect.top - height - 8);
+  if (top + height > window.innerHeight - 12) top = Math.max(12, window.innerHeight - height - 12);
+  panel.style.top = `${top}px`;
+}
+
+function openCountyPicker(username, anchor) {
+  const cell = $("usersTable").querySelector(`[data-counties-user="${CSS.escape(username)}"]`);
+  if (!cell || cell.classList.contains("is-disabled")) return;
+  countyPickerState.username = username;
+  countyPickerState.selected = new Set(parseCountyDataset(cell));
+  countyPickerState.anchor = anchor;
+  const picker = $("countyPicker");
+  if (!picker) return;
+  picker.hidden = false;
+  $("countyPickerTitle").textContent = `選擇主管縣市｜${username}`;
+  renderCountyPicker();
+  document.querySelectorAll("[data-open-counties]").forEach((button) => {
+    button.setAttribute("aria-expanded", button.dataset.openCounties === username ? "true" : "false");
+  });
+  requestAnimationFrame(() => {
+    placeCountyPicker();
+    $("countyPickerSave")?.focus();
+  });
+}
+
+function closeCountyPicker() {
+  const picker = $("countyPicker");
+  if (!picker || picker.hidden) return;
+  picker.hidden = true;
+  countyPickerState.username = "";
+  countyPickerState.selected = new Set();
+  countyPickerState.anchor = null;
+  document.querySelectorAll("[data-open-counties]").forEach((button) => button.setAttribute("aria-expanded", "false"));
+}
+
+async function saveCountyPicker() {
+  const username = countyPickerState.username;
+  if (!username) return;
+  const roleNode = $("usersTable").querySelector(`select[data-role-user="${CSS.escape(username)}"]`);
+  const role = roleNode?.value || "supervisor";
+  const supervisorCounties = allPickerCounties().filter((county) => countyPickerState.selected.has(county));
+  const saveBtn = $("countyPickerSave");
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    await api(`/api/users/${encodeURIComponent(username)}/role`, {
+      method: "POST",
+      body: JSON.stringify({ role, supervisorCounties })
+    });
+    toast("已更新主管縣市");
+    closeCountyPicker();
+    await loadUsers();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
 async function loadUsers() {
   const box = $("usersTable");
+  closeCountyPicker();
   try {
     const data = await api("/api/users");
     const users = data.users || [];
@@ -280,7 +431,6 @@ async function loadUsers() {
       return;
     }
     const specialists = state.roster.specialists || [];
-    const counties = state.roster.counties || [];
     box.innerHTML = `<table class="account-table"><thead><tr><th>帳號</th><th>姓名</th><th>角色</th><th>負責專員</th><th>主管縣市</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
       <td>${esc(u.username)}</td>
       <td><div class="name-edit">
@@ -294,9 +444,7 @@ async function loadUsers() {
         <option value="">未指定</option>
         ${specialists.map((item) => `<option value="${esc(item.name)}" ${item.name === (u.specialist || u.resolvedSpecialist) ? "selected" : ""}>${esc(item.name)}</option>`).join("")}
       </select></td>
-      <td><select class="county-multi" data-counties-user="${esc(u.username)}" multiple aria-label="設定主管縣市" ${u.role === "supervisor" ? "" : "disabled"}>
-        ${counties.map((county) => `<option value="${esc(county)}" ${(u.supervisorCounties || []).includes(county) ? "selected" : ""}>${esc(county)}</option>`).join("")}
-      </select></td>
+      <td class="county-cell-td">${countyCellHtml(u)}</td>
       <td>${esc(USER_STATUS[u.status] || u.status)}</td>
       <td>${esc(new Date(u.createdAt).toLocaleString("zh-TW", { hour12: false }))}</td>
       <td><div class="row-actions">
@@ -1020,13 +1168,10 @@ $("usersTable").addEventListener("change", async (event) => {
     return;
   }
   const roleSelect = event.target.closest("select[data-role-user]");
-  const countySelect = event.target.closest("select[data-counties-user]");
-  if (!roleSelect && !countySelect) return;
-  const username = (roleSelect || countySelect).dataset.roleUser || countySelect.dataset.countiesUser;
-  const roleNode = $("usersTable").querySelector(`select[data-role-user="${CSS.escape(username)}"]`);
-  const countiesNode = $("usersTable").querySelector(`select[data-counties-user="${CSS.escape(username)}"]`);
-  const role = roleNode?.value || "staff";
-  const supervisorCounties = [...(countiesNode?.selectedOptions || [])].map((option) => option.value);
+  if (!roleSelect) return;
+  const username = roleSelect.dataset.roleUser;
+  const role = roleSelect.value || "staff";
+  const supervisorCounties = role === "supervisor" ? selectedCountiesForUser(username) : [];
   try {
     await api(`/api/users/${encodeURIComponent(username)}/role`, {
       method: "POST",
@@ -1066,6 +1211,16 @@ $("usersTable").addEventListener("keydown", async (event) => {
 });
 
 $("usersTable").addEventListener("click", async (event) => {
+  const openCounties = event.target.closest("button[data-open-counties]");
+  if (openCounties) {
+    event.preventDefault();
+    if (countyPickerIsOpen() && countyPickerState.username === openCounties.dataset.openCounties) {
+      closeCountyPicker();
+      return;
+    }
+    openCountyPicker(openCounties.dataset.openCounties, openCounties);
+    return;
+  }
   const saveName = event.target.closest("button[data-save-name]");
   if (saveName) {
     try {
@@ -1086,6 +1241,66 @@ $("usersTable").addEventListener("click", async (event) => {
   } catch (error) {
     toast(error.message);
   }
+});
+
+$("countyPicker")?.addEventListener("click", async (event) => {
+  if (event.target.closest("[data-county-picker-dismiss]")) {
+    closeCountyPicker();
+    return;
+  }
+  if (event.target.id === "countyPickerSelectAll") {
+    countyPickerState.selected = new Set(allPickerCounties());
+    renderCountyPicker();
+    placeCountyPicker();
+    return;
+  }
+  if (event.target.id === "countyPickerClear") {
+    countyPickerState.selected = new Set();
+    renderCountyPicker();
+    placeCountyPicker();
+    return;
+  }
+  if (event.target.id === "countyPickerSave") {
+    await saveCountyPicker();
+    return;
+  }
+  const groupToggle = event.target.closest("[data-county-group]");
+  if (groupToggle) {
+    const group = groupedCounties().find((item) => item.key === groupToggle.dataset.countyGroup);
+    if (!group) return;
+    const allOn = group.counties.every((county) => countyPickerState.selected.has(county));
+    for (const county of group.counties) {
+      if (allOn) countyPickerState.selected.delete(county);
+      else countyPickerState.selected.add(county);
+    }
+    renderCountyPicker();
+    placeCountyPicker();
+    return;
+  }
+  const chip = event.target.closest("[data-county-pick]");
+  if (!chip) return;
+  const county = chip.dataset.countyPick;
+  if (countyPickerState.selected.has(county)) countyPickerState.selected.delete(county);
+  else countyPickerState.selected.add(county);
+  renderCountyPicker();
+  placeCountyPicker();
+});
+
+document.addEventListener("pointerdown", (event) => {
+  if (!countyPickerIsOpen()) return;
+  if (event.target.closest("#countyPickerPanel") || event.target.closest("[data-open-counties]")) return;
+  closeCountyPicker();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && countyPickerIsOpen()) {
+    event.preventDefault();
+    closeCountyPicker();
+  }
+});
+
+window.addEventListener("resize", () => {
+  if (countyPickerIsOpen()) placeCountyPicker();
 });
 
 function money(value) {

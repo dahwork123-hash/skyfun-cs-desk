@@ -507,6 +507,24 @@
       <div class="modal-body" id="modalBody"></div>
     </div>
   </div>
+  <div class="county-picker" id="countyPicker" hidden>
+    <div class="county-picker-backdrop" data-county-picker-dismiss></div>
+    <div class="county-picker-panel" id="countyPickerPanel" role="dialog" aria-modal="true" aria-labelledby="countyPickerTitle">
+      <div class="county-picker-head">
+        <h3 id="countyPickerTitle">選擇主管縣市</h3>
+        <button type="button" class="btn ghost btn-sm" data-county-picker-dismiss>關閉</button>
+      </div>
+      <div class="county-picker-toolbar">
+        <button type="button" class="btn ghost btn-sm" id="countyPickerSelectAll">全選</button>
+        <button type="button" class="btn ghost btn-sm" id="countyPickerClear">清除</button>
+      </div>
+      <div class="county-picker-body" id="countyPickerBody"></div>
+      <div class="county-picker-foot">
+        <button type="button" class="btn ghost" data-county-picker-dismiss>取消</button>
+        <button type="button" class="btn primary" id="countyPickerSave">儲存</button>
+      </div>
+    </div>
+  </div>
   <div id="toast" role="status" hidden></div>
   <script src="blocked-words.js"></script>
   <script src="app.js"></script>

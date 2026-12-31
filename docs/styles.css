@@ -405,8 +405,71 @@ button:active { transform: scale(.96); }
 
 .account-table-wrap { overflow: auto; padding: 6px 8px 12px; }
 .account-table { width: 100%; border-collapse: collapse; min-width: 1080px; }
-.account-table select.county-multi { min-width: 140px; min-height: 72px; }
 .account-table th, .account-table td { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: 13px; white-space: nowrap; }
+.account-table td.county-cell-td { white-space: normal; min-width: 196px; max-width: 280px; }
+.county-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.county-cell.is-disabled { opacity: .55; }
+.county-chip-list { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1 1 120px; }
+.county-chip { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; background: #f4eedc; border: 1px solid #e4d7b4; font-size: 12px; font-weight: 700; }
+.county-unset { color: var(--muted); font-size: 12px; font-weight: 700; }
+.county-role-hint { flex: 1 1 100%; color: var(--muted); font-size: 11px; font-weight: 700; }
+.county-picker { position: fixed; inset: 0; z-index: 45; }
+.county-picker-backdrop { position: absolute; inset: 0; background: rgba(17, 26, 49, .28); }
+.county-picker-panel {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  max-height: min(78vh, 640px);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.county-picker-head, .county-picker-toolbar, .county-picker-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+}
+.county-picker-head { justify-content: space-between; border-bottom: 1px solid var(--line); }
+.county-picker-head h3 { margin: 0; font-size: 15px; }
+.county-picker-toolbar { padding-top: 10px; padding-bottom: 0; }
+.county-picker-body { padding: 10px 14px 14px; overflow: auto; display: grid; gap: 12px; }
+.county-picker-foot { justify-content: flex-end; border-top: 1px solid var(--line); }
+.county-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.county-group-head strong { font-size: 13px; }
+.county-group-toggle {
+  border: 1px solid #e6e0d2;
+  background: #fff;
+  color: #3d3a34;
+  border-radius: 99px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.county-group-toggle.is-on, .county-group-toggle.is-partial { background: #2e302d; border-color: #2e302d; color: #fff; }
+.county-group-toggle.is-partial { background: #6a675c; border-color: #6a675c; }
+.county-pick-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.county-pick-chip {
+  border: 1px solid #e6e0d2;
+  background: #fff;
+  color: #3d3a34;
+  border-radius: 99px;
+  padding: 6px 11px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.county-pick-chip.is-on { background: #2e302d; border-color: #2e302d; color: #fff; }
+.county-picker.is-sheet .county-picker-panel {
+  left: 0 !important;
+  right: 0;
+  top: auto !important;
+  bottom: 0;
+  width: 100% !important;
+  max-height: min(86dvh, 720px);
+  border-radius: 18px 18px 0 0;
+}
 .name-edit { display: flex; align-items: center; gap: 6px; }
 .name-input { width: 9em; min-width: 7em; padding: 6px 8px; }
 .account-table th { color: var(--muted); font-size: 12px; }
