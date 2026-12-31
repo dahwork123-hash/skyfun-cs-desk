@@ -67,6 +67,10 @@ curl -sS https://skyfun-cs-desk.jeff54317.workers.dev/api/admin/restore \
 
 `GET /api/health` 會回傳 `version`，可用來確認前端與後端是否同一版。
 
+## 敏感詞與語氣檢查
+
+客服送出的文字會先做變形比對（含諧音、注音、簡繁與分隔符號），再視設定呼叫 Workers AI 判斷語氣。AI 使用 `[ai]` binding，模型為 `@cf/zai-org/glm-4.7-flash`。AI 失敗或超過 3 秒時放行，但敏感詞規則仍會擋下。Grok callback 不走這兩層檢查。
+
 ## 續約名單
 
 後台「續約名單」列出合約即將到期的房東與房客。電話只會在已登入客服對該列按下「確認撥打」後送出，系統不會自動外撥。

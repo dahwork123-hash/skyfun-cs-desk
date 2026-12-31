@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "2026-12-31.7";
+const FRONTEND_VERSION = "2026-12-31.8";
 const PRODUCTION_API = "https://skyfun-cs-desk.jeff54317.workers.dev";
 const PRODUCTION_WORKER_HOST = "skyfun-cs-desk.jeff54317.workers.dev";
 
@@ -54,6 +54,8 @@ const state = {
   repairKind: "",
   notifications: [],
   blockedWords: [],
+  blockedAllowlist: [],
+  pendingToneConfirm: false,
   renewals: [],
   renewalStatus: "",
   renewalMonth: "",
@@ -526,6 +528,112 @@ async function addBlockedWordsFromInput() {
   }
 }
 
+function renderAllowlistChips(items) {
+  const chips = $("allowlistChips");
+  const count = $("allowlistCount");
+  if (!chips || !count) return;
+  const list = items || [];
+  count.textContent = `${list.length} 個自訂`;
+  if (!list.length) {
+    chips.innerHTML = `<div class="blocked-words-empty">目前沒有自訂放行詞</div>`;
+    return;
+  }
+  chips.innerHTML = list.map((item) => `<span class="blocked-word-chip">${esc(item.phrase)}<button type="button" data-allow-id="${esc(item.id)}" aria-label="刪除 ${esc(item.phrase)}">×</button></span>`).join("");
+}
+
+async function loadAllowlistAdmin() {
+  const errorBox = $("allowlistError");
+  if (errorBox) {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+  }
+  try {
+    const data = await api("/api/admin/blocked-allowlist");
+    renderAllowlistChips(data.items || []);
+    const defaults = $("allowlistDefaults");
+    if (defaults) defaults.textContent = `內建放行詞：${(data.defaults || []).join("、")}`;
+    state.blockedAllowlist = [...(data.defaults || []), ...(data.phrases || [])];
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+    }
+  }
+}
+
+async function addAllowlistFromInput() {
+  const input = $("allowlistInput");
+  const errorBox = $("allowlistError");
+  const text = input?.value || "";
+  if (errorBox) {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+  }
+  try {
+    const data = await api("/api/admin/blocked-allowlist", {
+      method: "POST",
+      body: JSON.stringify({ text })
+    });
+    if (input) input.value = "";
+    renderAllowlistChips(data.items || []);
+    state.blockedAllowlist = [...(data.defaults || []), ...(data.phrases || [])];
+    toast(data.added?.length ? `已新增 ${data.added.length} 個放行詞` : "這些放行詞已經在清單裡");
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+    } else {
+      toast(error.message);
+    }
+  }
+}
+
+async function loadToneSettings() {
+  const errorBox = $("toneSettingsError");
+  if (errorBox) {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+  }
+  try {
+    const data = await api("/api/admin/tone-settings");
+    if ($("toneCheckEnabled")) $("toneCheckEnabled").checked = data.enabled !== false;
+    const levels = Array.isArray(data.blockLevels) ? data.blockLevels : ["block"];
+    if ($("toneBlockLevel")) $("toneBlockLevel").checked = levels.includes("block");
+    if ($("toneWarnLevel")) $("toneWarnLevel").checked = levels.includes("warn");
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+    }
+  }
+}
+
+async function saveToneSettings() {
+  const errorBox = $("toneSettingsError");
+  if (errorBox) {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+  }
+  const blockLevels = [];
+  if ($("toneBlockLevel")?.checked) blockLevels.push("block");
+  if ($("toneWarnLevel")?.checked) blockLevels.push("warn");
+  try {
+    await api("/api/admin/tone-settings", {
+      method: "POST",
+      body: JSON.stringify({
+        enabled: Boolean($("toneCheckEnabled")?.checked),
+        blockLevels
+      })
+    });
+    toast("已儲存語氣設定");
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+    }
+  }
+}
+
 function clock(at) {
   return new Date(at).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
@@ -991,6 +1099,7 @@ async function refresh() {
     state.roster = data.roster || state.roster;
     state.routing = data.routing || data.user?.routing || state.routing;
     if (Array.isArray(data.blockedWords)) state.blockedWords = data.blockedWords;
+    if (Array.isArray(data.blockedAllowlist)) state.blockedAllowlist = data.blockedAllowlist;
     if (!state.viewReady) {
       state.region = state.routing.defaultView || "all";
       state.viewReady = true;
@@ -1142,6 +1251,8 @@ $("registerForm").addEventListener("submit", async (event) => {
 $("reloadUsers").addEventListener("click", () => {
   loadUsers();
   loadBlockedWordsAdmin();
+  loadAllowlistAdmin();
+  loadToneSettings();
 });
 $("addBlockedWord")?.addEventListener("click", () => addBlockedWordsFromInput());
 $("blockedWordInput")?.addEventListener("keydown", (event) => {
@@ -1161,6 +1272,26 @@ $("blockedWordChips")?.addEventListener("click", async (event) => {
     toast(error.message);
   }
 });
+$("addAllowlist")?.addEventListener("click", () => addAllowlistFromInput());
+$("allowlistInput")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    addAllowlistFromInput();
+  }
+});
+$("allowlistChips")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-allow-id]");
+  if (!button) return;
+  try {
+    const data = await api(`/api/admin/blocked-allowlist/${encodeURIComponent(button.dataset.allowId)}`, { method: "DELETE" });
+    renderAllowlistChips(data.items || []);
+    state.blockedAllowlist = [...(data.defaults || []), ...(data.phrases || [])];
+    toast("已刪除放行詞");
+  } catch (error) {
+    toast(error.message);
+  }
+});
+$("saveToneSettings")?.addEventListener("click", () => saveToneSettings());
 $("usersTable").addEventListener("change", async (event) => {
   const roster = event.target.closest("select[data-roster-user]");
   if (roster) {
@@ -1510,6 +1641,8 @@ $("nav").addEventListener("click", (event) => {
   if (accounts) {
     loadUsers();
     loadBlockedWordsAdmin();
+    loadAllowlistAdmin();
+    loadToneSettings();
   }
   if (complaints) loadComplaints();
   if (repairs) loadRepairs();
@@ -1814,7 +1947,50 @@ async function uploadAttachment(threadId, item) {
 }
 
 function currentBlockedMatches(text) {
-  return window.BlockedWords?.findBlockedWords(text, state.blockedWords) || [];
+  return window.BlockedWords?.findBlockedWords(text, state.blockedWords, state.blockedAllowlist) || [];
+}
+
+function syncComposerExpand() {
+  const composer = $("composer");
+  if (!composer) return;
+  const expanded = !$("blockedHint")?.hidden || !$("blockedPreview")?.hidden || !$("toneChecking")?.hidden || !$("toneWarn")?.hidden;
+  composer.classList.toggle("is-expanded", expanded);
+}
+
+function hideToneUi() {
+  const checking = $("toneChecking");
+  const warn = $("toneWarn");
+  if (checking) checking.hidden = true;
+  if (warn) warn.hidden = true;
+  syncComposerExpand();
+}
+
+function showToneChecking(on) {
+  const checking = $("toneChecking");
+  if (checking) checking.hidden = !on;
+  syncComposerExpand();
+}
+
+function showToneBlocked(reason) {
+  const hint = $("blockedHint");
+  const draft = $("draft");
+  hideToneUi();
+  if (!hint || !draft) return;
+  hint.hidden = false;
+  hint.classList.add("is-tone");
+  hint.textContent = window.BlockedWords?.toneBlockedHint(reason) || `回覆語氣不適合送出：${reason || ""}`;
+  draft.classList.add("is-blocked");
+  syncComposerExpand();
+}
+
+function showToneWarn(reason) {
+  const warn = $("toneWarn");
+  const text = $("toneWarnText");
+  hideToneUi();
+  if (!warn || !text) return;
+  warn.hidden = false;
+  text.textContent = window.BlockedWords?.toneWarnHint(reason) || `回覆語氣可能過於簡短或生硬：${reason || ""}`;
+  syncComposerExpand();
 }
 
 function showBlockedHint(words) {
@@ -1822,19 +1998,23 @@ function showBlockedHint(words) {
   const preview = $("blockedPreview");
   const draft = $("draft");
   if (!hint || !preview || !draft) return;
+  hint.classList.remove("is-tone");
   if (!words.length) {
     hint.hidden = true;
     hint.textContent = "";
     preview.hidden = true;
     preview.innerHTML = "";
     draft.classList.remove("is-blocked");
+    syncComposerExpand();
     return;
   }
+  hideToneUi();
   hint.hidden = false;
   hint.textContent = window.BlockedWords.blockedHintText(words);
   preview.hidden = false;
   preview.innerHTML = window.BlockedWords.highlightBlockedHtml(draft.value, words);
   draft.classList.add("is-blocked");
+  syncComposerExpand();
 }
 
 function syncBlockedComposer() {
@@ -1854,11 +2034,18 @@ function handleBlockedSendError(error) {
     if ($("send") && !$("draft")?.disabled) $("send").disabled = true;
     return true;
   }
+  if (error?.status === 422 && error.data?.error === "tone_blocked") {
+    showToneBlocked(error.data.reason);
+    return true;
+  }
+  if (error?.status === 409 && error.data?.error === "tone_warn") {
+    showToneWarn(error.data.reason);
+    return true;
+  }
   return false;
 }
 
-$("composer").addEventListener("submit", async (event) => {
-  event.preventDefault();
+async function sendDraft({ confirmTone = false } = {}) {
   const text = $("draft").value.trim();
   if ((!text && !state.attachment) || !state.selectedId || state.sending) return;
   const blocked = syncBlockedComposer();
@@ -1866,6 +2053,7 @@ $("composer").addEventListener("submit", async (event) => {
   state.sending = true;
   $("send").disabled = true;
   $("attachBtn").disabled = true;
+  showToneChecking(true);
   try {
     let attachmentId = "";
     if (state.attachment) {
@@ -1874,11 +2062,12 @@ $("composer").addEventListener("submit", async (event) => {
     }
     const result = await api(`/api/threads/${encodeURIComponent(state.selectedId)}/reply`, {
       method: "POST",
-      body: JSON.stringify({ text, assignee: agentName(), attachmentId })
+      body: JSON.stringify({ text, assignee: agentName(), attachmentId, confirmTone })
     });
     $("draft").value = "";
     clearAttachment();
     showBlockedHint([]);
+    hideToneUi();
     await refresh();
     await openThread(state.selectedId, false);
     toast(result.mode === "demo" ? "已記入對話。目前是本地示範，尚未送到 LINE。" : "已送到官方帳號");
@@ -1887,8 +2076,19 @@ $("composer").addEventListener("submit", async (event) => {
   } finally {
     state.sending = false;
     $("attachBtn").disabled = !state.selectedId;
+    showToneChecking(false);
     syncBlockedComposer();
   }
+}
+
+$("composer").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await sendDraft({ confirmTone: false });
+});
+$("toneWarnSend")?.addEventListener("click", () => sendDraft({ confirmTone: true }));
+$("toneWarnEdit")?.addEventListener("click", () => {
+  hideToneUi();
+  $("draft")?.focus();
 });
 
 $("attachBtn").addEventListener("click", () => $("attachFile").click());
@@ -1919,7 +2119,10 @@ $("draft").addEventListener("paste", (event) => {
   prepareAttachment(file).catch((error) => toast(error.message));
 });
 
-$("draft").addEventListener("input", () => syncBlockedComposer());
+$("draft").addEventListener("input", () => {
+  hideToneUi();
+  syncBlockedComposer();
+});
 $("draft").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -1942,9 +2145,12 @@ $("messages").addEventListener("click", async (event) => {
     return;
   }
   try {
+    showToneChecking(true);
     await act(`/api/threads/${encodeURIComponent(state.selectedId)}/suggestion`, { assignee: agentName() });
+    hideToneUi();
     toast("草稿已送到官方帳號");
   } catch (error) {
+    showToneChecking(false);
     if (!handleBlockedSendError(error)) toast(error.message);
   }
 });
