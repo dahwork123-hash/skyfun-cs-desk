@@ -15,6 +15,9 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/grok/reply") {
         return await grokCallback(request, env);
       }
+      if (url.pathname === "/api/admin/backup-bookmark" || url.pathname === "/api/admin/restore-bookmark") {
+        return await adminBackupApi(request, env, url);
+      }
       const publicMedia = url.pathname.match(/^\/public\/media\/([^/]+)(?:\/([^/]*))?$/);
       if (publicMedia && (request.method === "GET" || request.method === "HEAD")) {
         return await servePublicMedia(request, env, decodeURIComponent(publicMedia[1]));
@@ -149,6 +152,7 @@ export default {
       }
 
       if (request.method === "GET" && url.pathname === "/api/bootstrap") {
+        await desk(env).ensureDemoSeed();
         const data = await desk(env).bootstrap(
           url.searchParams.get("scope") || "公司件",
           me,
@@ -204,6 +208,7 @@ export default {
         if (request.method === "POST" && action === "takeover") return json(await desk(env).takeover(id, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "release") return json(await desk(env).release(id), 200, request);
         if (request.method === "POST" && action === "normal") return json(await desk(env).markNormal(id), 200, request);
+        if (request.method === "POST" && action === "sensitive") return json(await desk(env).setSensitive(id, body), 200, request);
         if (request.method === "POST" && action === "meta") return json(await desk(env).updateMeta(id, body), 200, request);
         if (request.method === "POST" && action === "county") return json(await desk(env).setThreadCounty(id, body), 200, request);
         if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee)), 200, request);
@@ -280,7 +285,9 @@ async function wakeGrok(env, wake, origin) {
       handoff: Boolean(data.handoff),
       reason: data.reason || "",
       complaint: data.complaint,
-      followup: wake.body.mode === "followup" ? true : data.followup
+      followup: wake.body.mode === "followup" ? true : data.followup,
+      sensitive: data.sensitive,
+      category: data.category || ""
     });
   } catch {
     // An empty acknowledgement means Grok Bot will call the callback later.
@@ -299,7 +306,9 @@ async function grokCallback(request, env) {
     handoff: Boolean(body.handoff),
     reason: body.reason || "",
     complaint: body.complaint,
-    followup: body.followup
+    followup: body.followup,
+    sensitive: body.sensitive,
+    category: body.category || ""
   });
   if (body.repair !== undefined) {
     try {
@@ -318,6 +327,33 @@ async function grokCallback(request, env) {
     }
   }
   return json(result, 200, request);
+}
+
+async function adminBackupApi(request, env, url) {
+  if (!env.GROK_CALLBACK_SECRET) return json({ error: "尚未設定 Grok callback secret" }, 503, request);
+  const token = bearer(request);
+  if (!token || !safeEqual(token, env.GROK_CALLBACK_SECRET)) {
+    return json({ error: "備份操作驗證失敗" }, 401, request);
+  }
+  if (request.method === "GET" && url.pathname === "/api/admin/backup-bookmark") {
+    return json(await desk(env).getBackupBookmark(), 200, request);
+  }
+  if (request.method === "POST" && url.pathname === "/api/admin/restore-bookmark") {
+    const body = await readJson(request);
+    const bookmark = String(body.bookmark || "").trim();
+    if (!bookmark) return json({ error: "請提供要還原的 bookmark" }, 400, request);
+    if (body.confirm !== true && body.confirm !== "true") {
+      return json({ error: "還原前請明確確認 confirm: true" }, 400, request);
+    }
+    try {
+      const result = await desk(env).restoreBookmark(bookmark);
+      return json(result, 200, request);
+    } catch (error) {
+      const status = error.status || 500;
+      return json({ error: error.message || "還原失敗" }, status, request);
+    }
+  }
+  return json({ error: "找不到這個功能" }, 404, request);
 }
 
 function callbackAuth(request, env) {
