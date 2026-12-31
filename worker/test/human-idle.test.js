@@ -145,25 +145,18 @@ describe("human idle hand-back", () => {
     expect(after.complaints[0].summary).toBe("水管漏水");
   });
 
-  it("does not touch threads in normal status", async () => {
+  it("returns a former normal-status path to AI instead of leaving a third state", async () => {
     const stub = desk("idle-normal");
     const userId = "Unormal";
     await ingest(stub, userId, "轉人工", "e1");
     await stub.markNormal(userId);
-    await runInDurableObject(stub, async (instance) => {
-      instance.ctx.storage.sql.exec(
-        "UPDATE threads SET human_deadline = ? WHERE id = ?",
-        Date.now() - 1,
-        userId
-      );
-    });
-    await runInDurableObject(stub, async (instance) => {
-      await instance.alarm();
-    });
-
     const after = await stub.getThread(userId);
-    expect(after.thread.status).toBe("normal");
-    expect(after.messages.some((message) => message.text === IDLE_NOTE)).toBe(false);
+    expect(after.thread.status).toBe("ai");
+    expect(after.thread.accepted).toBe(false);
+    const row = await threadRow(stub, userId);
+    expect(row.status).toBe("ai");
+    expect(row.ai_enabled).toBe(1);
+    expect(row.accepted).toBe(0);
   });
 });
 

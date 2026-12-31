@@ -224,6 +224,7 @@ export class Desk extends DurableObject {
         "UPDATE threads SET human_deadline = ? WHERE status = 'human' AND human_deadline IS NULL",
         Date.now() + HUMAN_IDLE_MS
       );
+      this.migrateNormalThreads();
       await this.scheduleAlarm();
     });
   }
@@ -442,7 +443,18 @@ export class Desk extends DurableObject {
     return { ok: true };
   }
 
+  migrateNormalThreads() {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE threads SET status = 'ai', accepted = 0, ai_enabled = 1, queued_at = NULL,
+        human_deadline = NULL, ai_deadline = NULL, updated_at = ?
+       WHERE status = 'normal'`,
+      now
+    );
+  }
+
   bootstrap(scope, user = null, view = "") {
+    this.migrateNormalThreads();
     const chosen = SCOPES.includes(scope) ? scope : "公司件";
     const levels = this.openComplaintLevels();
     const routing = user ? this.routingFor(user) : resolveStaffRegion(null);
@@ -453,7 +465,10 @@ export class Desk extends DurableObject {
     const chosenView = view || routing.defaultView || "all";
     const visible = filterThreadsForView(threads, chosenView, routing, user);
     const counts = { human: 0, ai: 0, normal: 0 };
-    for (const thread of threads) counts[thread.status] = (counts[thread.status] || 0) + 1;
+    for (const thread of threads) {
+      const status = thread.status === "human" ? "human" : "ai";
+      counts[status] += 1;
+    }
     const unread = { 公司件: 0, 業務件: 0 };
     for (const row of rows(this.ctx.storage.sql.exec("SELECT scope, SUM(unread) AS unread FROM threads GROUP BY scope"))) {
       unread[row.scope] = Number(row.unread) || 0;
@@ -483,6 +498,7 @@ export class Desk extends DurableObject {
   }
 
   async getThread(id) {
+    this.migrateNormalThreads();
     const thread = this.thread(id);
     await this.recoverMissingImages(id);
     const messages = rows(this.ctx.storage.sql.exec(
@@ -581,7 +597,7 @@ export class Desk extends DurableObject {
       now,
       id
     );
-    this.addMessage(id, "system", "", `${name} 已接手，Grok Bot 停止自動回覆`, now);
+    this.addMessage(id, "system", "", `${name} 已接手，AI 停止自動回覆`, now);
     this.armHumanIdle(id, now, false);
     await this.scheduleAlarm();
     return { ok: true, claimedBy: name };
@@ -618,24 +634,16 @@ export class Desk extends DurableObject {
 
   async release(id) {
     const thread = this.thread(id);
-    if (!this.flags().grok) throw Object.assign(new Error("尚未設定 Grok Bot，無法交回自動回覆"), { status: 400 });
+    if (!this.flags().grok) throw Object.assign(new Error("尚未設定 AI，無法交回自動回覆"), { status: 400 });
     const now = Date.now();
-    this.handBackToAi(id, now, "已交回 Grok Bot。下一則客人訊息會再請 AI 回覆。");
+    this.handBackToAi(id, now, "已交回 AI。下一則客人訊息會再請 AI 回覆。");
     await this.scheduleAlarm();
     return { ok: true, threadId: thread.id };
   }
 
   async markNormal(id) {
-    this.thread(id);
-    const now = Date.now();
-    this.ctx.storage.sql.exec(
-      "UPDATE threads SET status = 'normal', accepted = 0, ai_enabled = 0, ai_deadline = NULL, human_deadline = NULL, queued_at = NULL, updated_at = ? WHERE id = ?",
-      now,
-      id
-    );
-    this.addMessage(id, "system", "", "對話已標成一般狀態，AI 與轉人工都先停止。", now);
-    await this.scheduleAlarm();
-    return { ok: true };
+    // 一般對話已停用：舊入口改成交回 AI，避免再寫入 normal。
+    return this.release(id);
   }
 
   updateMeta(id, patch) {
@@ -663,6 +671,7 @@ export class Desk extends DurableObject {
   }
 
   async ingestLine(payload) {
+    this.migrateNormalThreads();
     const wakes = [];
     for (const event of payload.events || []) {
       const wake = await this.ingestEvent(event);
@@ -729,7 +738,7 @@ export class Desk extends DurableObject {
       if (handoff && event.type === "message") {
         this.addMessage(userId, "system", "", "客人要求人工，或這則訊息不是純文字，已停止 AI 自動回覆。", now);
       } else if (!grokReady && status === "human" && thread.status !== "human") {
-        this.addMessage(userId, "system", "", "Grok Bot 尚未設定，這則訊息改由人工回覆。", now);
+        this.addMessage(userId, "system", "", "AI 尚未設定，這則訊息改由人工回覆。", now);
       }
     } else {
       status = "ai";
@@ -890,7 +899,7 @@ export class Desk extends DurableObject {
         now + 1,
         threadId
       );
-      this.addMessage(threadId, "system", "", reason || "Grok Bot 已回覆客人，並轉交人工處理。", now + 1);
+      this.addMessage(threadId, "system", "", reason || "AI 已回覆客人，並轉交人工處理。", now + 1);
       this.armHumanIdle(threadId, now, true);
       await this.scheduleAlarm();
       return { ok: true, sent: true, handoff: true };
@@ -903,7 +912,7 @@ export class Desk extends DurableObject {
         now,
         threadId
       );
-      this.addMessage(threadId, "system", "", reason || "Grok Bot 判斷這題需要人工處理。", now);
+      this.addMessage(threadId, "system", "", reason || "AI 判斷這題需要人工處理。", now);
       this.armHumanIdle(threadId, now, true);
       await this.scheduleAlarm();
       return { ok: true, sent: false, handoff: true };
@@ -939,7 +948,7 @@ export class Desk extends DurableObject {
         now,
         row.id
       );
-      this.addMessage(row.id, "system", "", "Grok Bot 超過 45 秒沒有回覆，已改由人工處理。", now);
+      this.addMessage(row.id, "system", "", "AI 超過 45 秒沒有回覆，已改由人工處理。", now);
       this.armHumanIdle(row.id, now, true);
     }
     this.releaseIdleHumans(now);
@@ -1153,7 +1162,7 @@ export class Desk extends DurableObject {
     const samples = [
       ["demo-landlord", "測試房東", "human", "北區", "房東", "請問合約什麼時候到期？我想先了解續約。", 0, now - 4 * 60 * 1000, "新北市"],
       ["demo-tenant", "測試房客", "ai", "中區", "房客", "租金可以在哪裡查？", 1, now - 30 * 1000, "臺中市"],
-      ["demo-lead", "測試新客戶", "normal", "南區", "新客戶", "想先了解社會住宅申請方式。", 0, now - 2 * 60 * 60 * 1000, "高雄市"],
+      ["demo-lead", "測試新客戶", "ai", "南區", "新客戶", "想先了解社會住宅申請方式。", 1, now - 2 * 60 * 60 * 1000, "高雄市"],
       ["demo-media", "測試圖片與換行", "human", "北區", "房客", "我想詢問加入社宅條件", 0, now - 90 * 1000, ""]
     ];
     for (const [id, name, status, region, audience, text, ai, at, county] of samples) {
@@ -1503,7 +1512,7 @@ export class Desk extends DurableObject {
     this.ctx.storage.sql.exec("UPDATE threads SET human_deadline = NULL WHERE id = ?", id);
   }
 
-  // Same end state as 交回 Grok Bot: AI on, not accepted, no assignee. Complaints stay as they are.
+  // Same end state as 交回 AI: AI on, not accepted, no assignee. Complaints stay as they are.
   handBackToAi(id, now, note) {
     this.ctx.storage.sql.exec(
       "UPDATE threads SET status = 'ai', accepted = 0, ai_enabled = 1, assignee = '', claimed_by = '', ai_deadline = NULL, human_deadline = NULL, updated_at = ? WHERE id = ?",
@@ -2209,7 +2218,7 @@ function publicThread(thread) {
     id: thread.id,
     displayName: thread.display_name,
     scope: thread.scope,
-    status: thread.status,
+    status: thread.status === "normal" ? "ai" : thread.status,
     accepted: Boolean(thread.accepted),
     assignee: thread.assignee || "",
     claimedBy: thread.claimed_by || "",
