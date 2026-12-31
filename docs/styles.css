@@ -775,6 +775,14 @@ button.simple-summary-card { width: 100%; color: inherit; }
 .lv-A { background: #ee8a2e; }
 .lv-B { background: #2f6fd6; }
 .lv-C { background: #86bced; color: #123a63; }
+.complaint-legend,
+.complaint-legend .panel-body,
+#complaintLegendBody,
+.complaint-legend .legend-table {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+}
 .complaint-legend { padding: 16px 18px; margin-bottom: 14px; }
 .complaint-legend .section-title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .complaint-legend h3 { margin: 0; }
@@ -790,6 +798,11 @@ button.simple-summary-card { width: 100%; color: inherit; }
 .count-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 4px 10px 4px 4px; cursor: pointer; }
 .count-chip.active { border-color: #2f312e; }
 .complaint-table { min-width: 1040px; }
+#complaintsTable.account-table-wrap {
+  overflow: visible;
+  height: auto;
+  max-height: none;
+}
 .complaint-table td { vertical-align: top; }
 .complaint-table td.wrap { white-space: normal; min-width: 240px; max-width: 420px; }
 .complaint-table td small { display: block; margin-top: 4px; font-size: 11px; }
@@ -1176,7 +1189,7 @@ body.sidebar-collapsed .nav-drop-indicator { margin: 1px 4px; }
   font-size: 12px;
 }
 .complaint-status-tabs button.active .count { background: #f2ba39; color: #3b321a; }
-.complaint-list-pane { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+.complaint-list-pane { display: flex; flex-direction: column; min-height: auto; flex: 1 1 auto; overflow: visible; height: auto; max-height: none; }
 .complaint-thread-row td { padding: 0 8px 12px; background: #f4f1e8; white-space: normal; }
 .complaint-thread-panel {
   display: flex;
@@ -1214,9 +1227,20 @@ body.sidebar-collapsed .nav-drop-indicator { margin: 1px 4px; }
   box-shadow: 0 0 0 4px rgba(224, 172, 45, .18);
 }
 .complaint-thread-empty { padding: 24px 12px; text-align: center; color: var(--muted); }
-body.desk-complaints .complaint-legend {
+body.desk-complaints .main,
+body.desk-complaints .content,
+body.desk-complaints #complaintsPage,
+body.desk-complaints .complaint-list-pane {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+}
+body.desk-complaints .complaint-legend,
+body.desk-complaints .complaint-legend .panel-body,
+body.desk-complaints #complaintsTable {
   flex: 0 0 auto;
   height: auto;
+  max-height: none;
   overflow: visible;
 }
 body.vsplit-resizable .chat-input {
