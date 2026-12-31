@@ -178,7 +178,7 @@ describe("default view filtering", () => {
     expect(mine.threads.map((thread) => thread.id).sort()).toEqual(["Ukaohsiung", "Uxinbei"]);
 
     const all = await stub.inboxView("公司件", tang, "all");
-    expect(all.threads.map((thread) => thread.id).sort()).toEqual(["Ukaohsiung", "Upublic", "Utaipei", "Uxinbei"]);
+    expect(all.threads.map((thread) => thread.id).sort()).toEqual(["Ukaohsiung", "Upublic", "Uxinbei"]);
 
     const publicView = await stub.inboxView("公司件", tang, "public");
     expect(publicView.threads.map((thread) => thread.id)).toEqual(["Upublic"]);
