@@ -58,7 +58,8 @@ const state = {
   renewalStatus: "",
   renewalMonth: "",
   renewalCounty: "",
-  renewalSelected: new Set()
+  renewalSelected: new Set(),
+  complaintSelected: new Set()
 };
 
 const $ = (id) => document.getElementById(id);
@@ -144,6 +145,10 @@ function showLogin(message = "") {
 
 function userRoleLabel(user) {
   return user?.role === "admin" ? "管理員" : "客服";
+}
+
+function isAdmin() {
+  return state.user?.role === "admin";
 }
 
 function syncUserChip() {
@@ -236,6 +241,9 @@ function applyUser(user) {
   state.user = user || null;
   const admin = state.user?.role === "admin";
   document.querySelectorAll('[data-page="accounts"]').forEach((item) => { item.hidden = !admin; });
+  if ($("complaintBulkDelete")) $("complaintBulkDelete").hidden = !admin;
+  if ($("clearReadNotifications")) $("clearReadNotifications").hidden = !admin;
+  if ($("renewalBulkDelete")) $("renewalBulkDelete").hidden = !admin;
   document.body.dataset.deskUser = state.user?.username || "";
   if (state.user) {
     const name = state.user.displayName || state.user.username;
@@ -2271,16 +2279,26 @@ function renderComplaints() {
   ).join("");
   const list = state.complaints;
   const box = $("complaintsTable");
+  const admin = isAdmin();
+  const selected = [...state.complaintSelected].filter((id) => list.some((item) => item.id === id));
+  state.complaintSelected = new Set(selected);
+  if ($("complaintBulkDelete")) {
+    $("complaintBulkDelete").hidden = !admin;
+    $("complaintBulkDelete").disabled = selected.length === 0;
+  }
   if (!list.length) {
     box.innerHTML = '<div class="accounts-empty"><div class="empty-icon">□</div><strong>目前沒有符合條件的客訴紀錄</strong><div>AI 判斷客人訊息是客訴時，會自動分級並記錄在這裡。</div></div>';
     return;
   }
+  const colCount = admin ? 11 : 10;
   box.innerHTML = '<table class="account-table complaint-table"><thead><tr>' +
+    (admin ? "<th></th>" : "") +
     "<th>等級</th><th>類別</th><th>摘要</th><th>客戶</th><th>記入時間</th><th>回覆期限</th><th>需結案時間</th><th>狀態</th><th>負責人</th><th>操作</th>" +
     "</tr></thead><tbody>" + list.map((c) => {
       const summary = c.summary || c.customerText || "—";
       const opened = Boolean(state.openComplaints[c.id]);
       return '<tr data-id="' + esc(c.id) + '"' + (c.status === "已結案" ? ' class="is-closed"' : "") + ">" +
+        (admin ? '<td><input class="record-select" type="checkbox" data-complaint-select="' + esc(c.id) + '"' + (state.complaintSelected.has(c.id) ? " checked" : "") + ' aria-label="選取客訴紀錄"></td>' : "") +
         "<td>" + levelBadge(c.level) + (c.repeat || c.occurrences > 1 ? '<small class="repeat-tag">再次客訴' + (c.occurrences > 1 ? " ×" + c.occurrences : "") + "</small>" : "") + "</td>" +
         "<td>" + esc(c.category || "—") + "</td>" +
         '<td class="wrap"><div class="complaint-summary">' + esc(summary) + "</div>" +
@@ -2296,8 +2314,9 @@ function renderComplaints() {
         '<td><div class="row-actions">' +
           '<button class="btn ghost btn-sm" type="button" data-open-thread="' + esc(c.threadId) + '" data-complaint-id="' + esc(c.id) + '" data-thread-scope="' + esc(c.scope) + '" aria-expanded="' + (opened ? "true" : "false") + '">' + (opened ? "收合對話" : "開啟對話") + "</button>" +
           '<button class="btn ghost btn-sm" type="button" data-complaint-edit="' + esc(c.id) + '">處理</button>' +
+          (admin ? '<button class="btn ghost btn-sm btn-delete-record" type="button" data-complaint-delete="' + esc(c.id) + '">刪除</button>' : "") +
         "</div></td></tr>" +
-        (opened ? '<tr class="complaint-thread-row" data-thread-row="' + esc(c.id) + '"><td colspan="10">' + complaintThreadHtml(c) + "</td></tr>" : "");
+        (opened ? '<tr class="complaint-thread-row" data-thread-row="' + esc(c.id) + '"><td colspan="' + colCount + '">' + complaintThreadHtml(c) + "</td></tr>" : "");
     }).join("") + "</tbody></table>";
   box.querySelectorAll(".complaint-thread-scroll").forEach((panel) => {
     hydrateChatImages(panel);
@@ -2385,6 +2404,13 @@ $("complaintCounts").addEventListener("click", (event) => {
   loadComplaints();
 });
 $("complaintsTable").addEventListener("change", async (event) => {
+  const box = event.target.closest("[data-complaint-select]");
+  if (box) {
+    if (box.checked) state.complaintSelected.add(box.dataset.complaintSelect);
+    else state.complaintSelected.delete(box.dataset.complaintSelect);
+    if ($("complaintBulkDelete")) $("complaintBulkDelete").disabled = state.complaintSelected.size === 0;
+    return;
+  }
   const select = event.target.closest("[data-complaint-status]");
   if (!select) return;
   try {
@@ -2414,7 +2440,36 @@ $("complaintsTable").addEventListener("click", (event) => {
   }
   const edit = event.target.closest("[data-complaint-edit]");
   if (edit) editComplaint(edit.dataset.complaintEdit);
+  const remove = event.target.closest("[data-complaint-delete]");
+  if (remove) deleteComplaints([remove.dataset.complaintDelete]);
 });
+
+async function deleteComplaints(ids) {
+  if (!isAdmin()) return;
+  const unique = [...new Set((ids || []).filter(Boolean))];
+  if (!unique.length) return;
+  const message = unique.length > 1
+    ? "確定要刪除所選的 " + unique.length + " 筆客訴紀錄嗎？對話紀錄會保留。"
+    : "確定要刪除這筆客訴紀錄嗎？對話紀錄會保留。";
+  if (!confirm(message)) return;
+  try {
+    if (unique.length === 1) {
+      await api("/api/complaints/" + encodeURIComponent(unique[0]) + "/delete", { method: "POST", body: "{}" });
+    } else {
+      await api("/api/complaints/delete-bulk", { method: "POST", body: JSON.stringify({ ids: unique }) });
+    }
+    unique.forEach((id) => {
+      state.complaintSelected.delete(id);
+      delete state.openComplaints[id];
+    });
+    await loadComplaints();
+    toast(unique.length > 1 ? "已刪除所選客訴紀錄" : "客訴紀錄已刪除");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+$("complaintBulkDelete")?.addEventListener("click", () => deleteComplaints([...state.complaintSelected]));
 
 $("detail").addEventListener("change", async (event) => {
   const select = event.target.closest("[data-complaint-level]");
@@ -2537,6 +2592,7 @@ function renderRepairs() {
   ).join("");
   const list = state.repairs;
   const box = $("repairsTable");
+  const admin = isAdmin();
   if (!list.length) {
     box.innerHTML = '<div class="accounts-empty"><div class="empty-icon">□</div><strong>目前沒有符合條件的修繕紀錄</strong><div>AI 或客服確認是修繕案件後，會記錄在這裡。一般照片不會自動變成修繕件。</div></div>';
     return;
@@ -2562,6 +2618,7 @@ function renderRepairs() {
         '<td><div class="row-actions">' +
           '<button class="btn ghost btn-sm" type="button" data-open-thread="' + esc(item.threadId) + '" data-thread-scope="' + esc(item.scope) + '">開啟對話</button>' +
           '<button class="btn ghost btn-sm" type="button" data-repair-open="' + esc(item.id) + '">處理</button>' +
+          (admin ? '<button class="btn ghost btn-sm btn-delete-record" type="button" data-repair-delete="' + esc(item.id) + '">刪除</button>' : "") +
         "</div></td></tr>";
     }).join("") + "</tbody></table>";
   hydrateChatImages(box);
@@ -2703,6 +2760,7 @@ function notifyKindLabel(kind) {
 function renderNotifications() {
   const box = $("notificationsList");
   const list = state.notifications || [];
+  if ($("clearReadNotifications")) $("clearReadNotifications").hidden = !isAdmin();
   if (!list.length) {
     box.innerHTML = '<div class="accounts-empty"><div class="empty-icon">□</div><strong>目前沒有通知</strong><div>新的修繕紀錄、建檔結果或缺件問題會出現在這裡。</div></div>';
     return;
@@ -2723,6 +2781,7 @@ function renderNotifications() {
         ${item.repairId ? `<button class="btn ghost btn-sm" type="button" data-open-repair="${esc(item.repairId)}">查看修繕紀錄</button>` : ""}
         ${item.threadId ? `<button class="btn ghost btn-sm" type="button" data-open-thread="${esc(item.threadId)}">開啟對話</button>` : ""}
         ${item.read ? '<span class="muted">已讀</span>' : `<button class="btn primary btn-sm" type="button" data-read-notify="${esc(item.id)}">標成已讀</button>`}
+        ${isAdmin() ? `<button class="btn ghost btn-sm btn-delete-record" type="button" data-notify-delete="${esc(item.id)}">刪除</button>` : ""}
       </div>
     </article>`).join("") + "</div>";
 }
@@ -2783,7 +2842,21 @@ $("repairsTable").addEventListener("click", async (event) => {
   }
   const edit = event.target.closest("[data-repair-open]");
   if (edit) openRepairModal(edit.dataset.repairOpen);
+  const remove = event.target.closest("[data-repair-delete]");
+  if (remove) deleteRepairRecord(remove.dataset.repairDelete);
 });
+
+async function deleteRepairRecord(id) {
+  if (!isAdmin() || !id) return;
+  if (!confirm("確定要刪除這筆修繕紀錄嗎？相關附件也會一起刪除，對話紀錄會保留。")) return;
+  try {
+    await api("/api/repairs/" + encodeURIComponent(id) + "/delete", { method: "POST", body: "{}" });
+    await loadRepairs();
+    toast("修繕紀錄已刪除");
+  } catch (error) {
+    toast(error.message);
+  }
+}
 $("repairModalClose").addEventListener("click", () => closeDialog("repairModal"));
 $("repairModal").addEventListener("click", (event) => {
   if (event.target.id === "repairModal") closeDialog("repairModal");
@@ -2865,7 +2938,31 @@ $("readAllNotifications").addEventListener("click", async () => {
     toast(error.message);
   }
 });
+$("clearReadNotifications")?.addEventListener("click", async () => {
+  if (!isAdmin()) return;
+  if (!confirm("確定要清除所有已讀通知嗎？")) return;
+  try {
+    const result = await api("/api/notifications/clear-read", { method: "POST", body: "{}" });
+    await loadNotifications();
+    toast(result.deleted ? "已清除 " + result.deleted + " 則已讀通知" : "目前沒有已讀通知");
+  } catch (error) {
+    toast(error.message);
+  }
+});
 $("notificationsList").addEventListener("click", async (event) => {
+  const remove = event.target.closest("[data-notify-delete]");
+  if (remove) {
+    if (!isAdmin()) return;
+    if (!confirm("確定要刪除這則通知嗎？")) return;
+    try {
+      await api("/api/notifications/" + encodeURIComponent(remove.dataset.notifyDelete) + "/delete", { method: "POST", body: "{}" });
+      await loadNotifications();
+      toast("通知已刪除");
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
   const read = event.target.closest("[data-read-notify]");
   if (read) {
     try {
@@ -2970,6 +3067,11 @@ function renewalCanCall(item) {
   return item.status === "pending" || item.status === "failed";
 }
 
+function renewalSelectable(item) {
+  if (item.status === "calling") return false;
+  return renewalCanCall(item) || isAdmin();
+}
+
 function renewalFailLabel(reason) {
   return {
     "no-answer": "無人接聽",
@@ -2982,9 +3084,13 @@ function renderRenewals() {
   const list = state.renewals || [];
   const box = $("renewalsBoard");
   $("renewalCountBadge").textContent = list.length + " 筆";
-  const selected = [...state.renewalSelected].filter((id) => list.some((item) => item.id === id && renewalCanCall(item)));
+  const selected = [...state.renewalSelected].filter((id) => list.some((item) => item.id === id && (renewalCanCall(item) || (isAdmin() && item.status !== "calling"))));
   state.renewalSelected = new Set(selected);
-  $("renewalBulkCall").disabled = selected.length === 0;
+  $("renewalBulkCall").disabled = ![...state.renewalSelected].some((id) => list.some((item) => item.id === id && renewalCanCall(item)));
+  if ($("renewalBulkDelete")) {
+    $("renewalBulkDelete").hidden = !isAdmin();
+    $("renewalBulkDelete").disabled = ![...state.renewalSelected].some((id) => list.some((item) => item.id === id && item.status !== "calling"));
+  }
   if (!list.length) {
     box.innerHTML = '<div class="accounts-empty"><div class="empty-icon">☎</div><strong>目前沒有續約名單</strong><div>公司系統串接後會自動帶入合約剩兩個月的名單；目前可手動新增或匯入 CSV</div></div>';
     return;
@@ -2999,7 +3105,7 @@ function renderRenewals() {
 function renewalRowHtml(item) {
   const result = renewalResultBadge(item);
   return `<tr data-id="${esc(item.id)}">
-    <td>${renewalCanCall(item) ? `<input type="checkbox" data-renewal-select="${esc(item.id)}"${state.renewalSelected.has(item.id) ? " checked" : ""} aria-label="選取 ${esc(item.customerName)}">` : ""}</td>
+    <td>${renewalSelectable(item) ? `<input type="checkbox" data-renewal-select="${esc(item.id)}"${state.renewalSelected.has(item.id) ? " checked" : ""} aria-label="選取 ${esc(item.customerName)}">` : ""}</td>
     <td>${esc(item.caseId)}<small class="muted">${esc(item.role)}</small></td>
     <td>${esc(item.customerName)}</td>
     <td>${esc(item.phoneMasked || item.phone)}</td>
@@ -3017,7 +3123,7 @@ function renewalCardHtml(item) {
   return `<article class="renewal-card" data-id="${esc(item.id)}">
     <div class="renewal-card-top">
       <div>
-        ${renewalCanCall(item) ? `<input type="checkbox" data-renewal-select="${esc(item.id)}"${state.renewalSelected.has(item.id) ? " checked" : ""} aria-label="選取 ${esc(item.customerName)}">` : ""}
+        ${renewalSelectable(item) ? `<input type="checkbox" data-renewal-select="${esc(item.id)}"${state.renewalSelected.has(item.id) ? " checked" : ""} aria-label="選取 ${esc(item.customerName)}">` : ""}
         <b>${esc(item.customerName)}</b>
         <div class="muted">${esc(item.role)} · ${esc(item.caseId)}</div>
       </div>
@@ -3041,7 +3147,10 @@ function renewalActionButtons(item) {
   const edit = item.status !== "calling"
     ? `<button class="btn ghost btn-sm" type="button" data-renewal-edit="${esc(item.id)}">編輯</button>`
     : "";
-  return call + skip + edit;
+  const remove = isAdmin() && item.status !== "calling"
+    ? `<button class="btn ghost btn-sm btn-delete-record" type="button" data-renewal-delete="${esc(item.id)}">刪除</button>`
+    : "";
+  return call + skip + edit + remove;
 }
 
 function renewalFormHtml(item = {}) {
@@ -3148,6 +3257,38 @@ $("renewalsBoard")?.addEventListener("click", async (event) => {
   }
   const edit = event.target.closest("[data-renewal-edit]");
   if (edit) openRenewalEdit(edit.dataset.renewalEdit);
+  const remove = event.target.closest("[data-renewal-delete]");
+  if (remove) deleteRenewals([remove.dataset.renewalDelete]);
+});
+
+async function deleteRenewals(ids) {
+  if (!isAdmin()) return;
+  const unique = [...new Set((ids || []).filter(Boolean))];
+  if (!unique.length) return;
+  const message = unique.length > 1
+    ? "確定要刪除所選的 " + unique.length + " 筆續約名單嗎？撥打中的列會保留。"
+    : "確定要刪除這筆續約名單嗎？";
+  if (!confirm(message)) return;
+  try {
+    if (unique.length === 1) {
+      await api("/api/renewals/" + encodeURIComponent(unique[0]) + "/delete", { method: "POST", body: "{}" });
+    } else {
+      await api("/api/renewals/delete-bulk", { method: "POST", body: JSON.stringify({ ids: unique }) });
+    }
+    unique.forEach((id) => state.renewalSelected.delete(id));
+    await loadRenewals();
+    toast(unique.length > 1 ? "已刪除所選續約名單" : "續約名單已刪除");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+$("renewalBulkDelete")?.addEventListener("click", () => {
+  const ids = [...state.renewalSelected].filter((id) => {
+    const item = (state.renewals || []).find((row) => row.id === id);
+    return item && item.status !== "calling";
+  });
+  deleteRenewals(ids);
 });
 $("renewalModalBody")?.addEventListener("click", async (event) => {
   if (event.target.id === "renewalCallCancel") {
