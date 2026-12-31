@@ -374,6 +374,10 @@ button:active { transform: scale(.96); }
   line-height: 1.2;
 }
 .tag-push-card .badge { padding: 3px 7px; font-size: 11px; }
+.sensitive-badge { margin-left: 4px; }
+.sensitive-toggle { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; font-weight: 800; color: #5e5b52; }
+.sensitive-toggle input { width: 16px; height: 16px; }
+.sensitive-hint { margin-top: 6px; font-size: 12px; color: #934b39; font-weight: 800; }
 .section-title { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
 .section-title h3 { margin: 0; font-size: 16px; }
 .contract-info-card { border-top: 4px solid #eaae2d; }

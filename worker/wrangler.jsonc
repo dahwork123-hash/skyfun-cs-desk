@@ -22,5 +22,34 @@
       "tag": "v1",
       "new_sqlite_classes": ["Desk"]
     }
-  ]
+  ],
+  "env": {
+    "preview": {
+      "name": "skyfun-cs-desk-preview",
+      "vars": {
+        "DEMO_MODE": "1",
+        "PREVIEW_AUTO_SEED": "1",
+        "GROK_WEBHOOK_URL": "https://example.invalid/skyfun-preview-grok"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "DESK",
+            "class_name": "Desk"
+          }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "v1",
+          "new_sqlite_classes": ["Desk"]
+        }
+      ],
+      "assets": {
+        "directory": "../docs",
+        "binding": "ASSETS",
+        "run_worker_first": ["/api/*", "/line/*", "/public/*"]
+      }
+    }
+  }
 }
