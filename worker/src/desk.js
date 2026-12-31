@@ -52,7 +52,7 @@ import {
   toneWarnError
 } from "./tone-check.js";
 import { BUILD_VERSION } from "./version.js";
-import { normalizeNavOrder, parseStoredPrefs } from "./prefs.js";
+import { normalizeMessageListCollapsed, normalizeNavOrder, parseStoredPrefs } from "./prefs.js";
 import {
   RENEWAL_STATUSES,
   badRequest as renewalBadRequest,
@@ -654,23 +654,33 @@ export class Desk extends DurableObject {
       "SELECT prefs_json, updated_at FROM user_prefs WHERE username = ?",
       name
     ))[0];
-    if (!row) return { navOrder: [], updatedAt: null };
+    if (!row) return { navOrder: [], messageListCollapsed: false, updatedAt: null };
     return { ...parseStoredPrefs(row.prefs_json), updatedAt: row.updated_at };
   }
 
   setUserPrefs(username, body) {
     const name = String(username || "");
     if (!name) throw Object.assign(new Error("找不到這個帳號"), { status: 400 });
-    const navOrder = normalizeNavOrder(body?.navOrder);
+    const payload = body && typeof body === "object" ? body : {};
+    const hasNavOrder = Object.prototype.hasOwnProperty.call(payload, "navOrder");
+    const hasCollapsed = Object.prototype.hasOwnProperty.call(payload, "messageListCollapsed");
+    if (!hasNavOrder && !hasCollapsed) {
+      throw Object.assign(new Error("沒有可更新的偏好設定"), { status: 400 });
+    }
+    const current = this.getUserPrefs(name);
+    const navOrder = hasNavOrder ? normalizeNavOrder(payload.navOrder) : current.navOrder;
+    const messageListCollapsed = hasCollapsed
+      ? normalizeMessageListCollapsed(payload.messageListCollapsed)
+      : Boolean(current.messageListCollapsed);
     const now = Date.now();
     this.ctx.storage.sql.exec(
       `INSERT INTO user_prefs (username, prefs_json, updated_at) VALUES (?, ?, ?)
        ON CONFLICT(username) DO UPDATE SET prefs_json = excluded.prefs_json, updated_at = excluded.updated_at`,
       name,
-      JSON.stringify({ navOrder }),
+      JSON.stringify({ navOrder, messageListCollapsed }),
       now
     );
-    return { navOrder, updatedAt: now };
+    return { navOrder, messageListCollapsed, updatedAt: now };
   }
 
   flags() {

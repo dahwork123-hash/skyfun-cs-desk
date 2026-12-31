@@ -217,15 +217,21 @@
             </div>
           </div>
           <div class="split" id="split">
-            <section class="card conversation-list" aria-label="對話列表">
+            <section class="card conversation-list" id="conversationList" aria-label="對話列表">
               <div class="message-list-head">
                 <input class="js-search" id="search" type="search" placeholder="搜尋姓名、訊息或案件" aria-label="搜尋對話">
+                <button type="button" class="message-list-toggle" id="messageListCollapse" aria-expanded="true" aria-controls="conversationList" aria-label="隱藏對話列表" title="隱藏對話列表">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18 9 12l6-6"/></svg>
+                </button>
               </div>
               <div class="message-list-body" id="list" tabindex="0"></div>
             </section>
             <div class="split-handle" id="splitHandleList" role="separator" tabindex="0" aria-orientation="vertical" aria-label="調整對話列表寬度" aria-valuemin="168" aria-valuemax="460" aria-valuenow="228" title="拖曳調整寬度，雙擊還原"></div>
             <section class="card chat" aria-labelledby="chatTitle">
               <div class="chat-head">
+                <button type="button" class="message-list-toggle message-list-expand" id="messageListExpand" hidden aria-expanded="false" aria-controls="conversationList" aria-label="顯示對話列表" title="顯示對話列表">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+                </button>
                 <button class="mobile-chat-back" id="back" type="button" aria-label="返回列表">‹</button>
                 <div>
                   <b id="chatTitle">尚未選擇對話</b>
