@@ -34,6 +34,8 @@ npx wrangler deploy --env preview
 
 預覽 Worker 會把 `docs/` 當成靜態資源提供。從 preview 的 `workers.dev` 開啟時，前端會改打自己的 origin。正式 GitHub Pages 仍使用正式 API。沒有 query-param API override。
 
+Wrangler environments 不會繼承頂層 `migrations`。`env.preview` 必須自己帶上 `"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }]`，否則預覽 Worker 沒有 Durable Object class migration，所有 DO 呼叫都會 500。頂層 `migrations` 維持不變，只給正式環境使用。
+
 預覽環境仍需另外設定 `CONSOLE_PASSWORD`、`GROK_CALLBACK_SECRET` 等密鑰；不要設定 LINE token。
 
 ## Grok callback 敏感欄位
