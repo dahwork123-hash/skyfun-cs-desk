@@ -2,7 +2,7 @@
 
 前端在 `docs/`（正式環境走 GitHub Pages）。後端是 Cloudflare Worker `skyfun-cs-desk`，資料放在名為 `inbox` 的 SQLite Durable Object。
 
-密鑰只放 Worker 環境變數，程式只引用名稱：`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`、`GROK_WEBHOOK_URL`、`GROK_WEBHOOK_AUTH`、`GROK_CALLBACK_SECRET`、`CONSOLE_PASSWORD`。
+密鑰只放 Worker 環境變數，程式只引用名稱：`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`、`GROK_WEBHOOK_URL`、`GROK_WEBHOOK_AUTH`、`GROK_CALLBACK_SECRET`、`CONSOLE_PASSWORD`、`RETELL_API_KEY`、`RETELL_FROM_NUMBER`、`RETELL_RENEWAL_AGENT_ID`。
 
 ## 測試
 
@@ -66,3 +66,23 @@ curl -sS https://skyfun-cs-desk.jeff54317.workers.dev/api/admin/restore \
 ```
 
 `GET /api/health` 會回傳 `version`，可用來確認前端與後端是否同一版。
+
+## 續約名單
+
+後台「續約名單」列出合約即將到期的房東與房客。電話只會在已登入客服對該列按下「確認撥打」後送出，系統不會自動外撥。
+
+外撥前請在 Worker 設定：
+
+- `RETELL_API_KEY`
+- `RETELL_FROM_NUMBER`
+- `RETELL_RENEWAL_AGENT_ID`
+
+並在 Retell 續約詢問 agent 設定 webhook URL：
+
+`https://skyfun-cs-desk.jeff54317.workers.dev/retell/webhook`
+
+缺少上述任一變數時，撥打 API 會回 503。
+
+### 公司系統同步 `POST /api/renewals/sync`
+
+之後若公司系統要推送「合約剩兩個月」名單，用 Bearer `GROK_CALLBACK_SECRET` 呼叫此內部端點。可送 JSON `{ "rows": [ ... ] }`、`{ "csv": "..." }`，或 `Content-Type: text/csv` 的 CSV 本文。CSV 欄位與後台匯入相同：`case_id, 角色, 姓名, 電話, 地址, 縣市, 到期日, 負責專員`。同一 `case_id` + 角色會更新資料，不會另開一筆；通話進行中的列會略過。此端點只寫入名單，不會撥打電話。

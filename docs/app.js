@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "2026-12-31.2";
+const FRONTEND_VERSION = "2026-12-31.3";
 const PRODUCTION_API = "https://skyfun-cs-desk.jeff54317.workers.dev";
 const PRODUCTION_WORKER_HOST = "skyfun-cs-desk.jeff54317.workers.dev";
 
@@ -53,7 +53,12 @@ const state = {
   repairStatus: "",
   repairKind: "",
   notifications: [],
-  blockedWords: []
+  blockedWords: [],
+  renewals: [],
+  renewalStatus: "",
+  renewalMonth: "",
+  renewalCounty: "",
+  renewalSelected: new Set()
 };
 
 const $ = (id) => document.getElementById(id);
@@ -167,12 +172,14 @@ function clearDeskData() {
   state.notificationUnread = 0;
   state.repairs = [];
   state.repairCounts = {};
+  state.renewals = [];
+  state.renewalSelected = new Set();
   state.arrears = null;
   state.kb = null;
   state.kbInbox = null;
   state.collectionQuery = "";
   if (typeof listSignature !== "undefined") listSignature = "";
-  ["list", "messages", "detail", "dashboardPage", "usersTable", "complaintsTable", "repairsTable", "notificationsList", "collectionBody", "collectionMetrics", "collectionFilters", "modalBody", "caseBody", "repairModalBody"].forEach((id) => {
+  ["list", "messages", "detail", "dashboardPage", "usersTable", "complaintsTable", "repairsTable", "notificationsList", "collectionBody", "collectionMetrics", "collectionFilters", "modalBody", "caseBody", "repairModalBody", "renewalsBoard", "renewalModalBody"].forEach((id) => {
     if ($(id)) $(id).innerHTML = "";
   });
   if ($("draft")) $("draft").value = "";
@@ -1262,6 +1269,7 @@ $("nav").addEventListener("click", (event) => {
   const complaints = page === "complaints";
   const repairs = page === "repairs";
   const notifications = page === "notifications";
+  const renewals = page === "renewals";
   $("messagesPage").hidden = !messages;
   $("dashboardPage").hidden = !dashboard;
   $("collectionPage").hidden = !collection;
@@ -1270,7 +1278,8 @@ $("nav").addEventListener("click", (event) => {
   $("complaintsPage").hidden = !complaints;
   $("repairsPage").hidden = !repairs;
   $("notificationsPage").hidden = !notifications;
-  $("otherPage").hidden = messages || accounts || complaints || repairs || notifications || dashboard || collection || knowledge;
+  $("renewalsPage").hidden = !renewals;
+  $("otherPage").hidden = messages || accounts || complaints || repairs || notifications || dashboard || collection || knowledge || renewals;
   if (dashboard) renderDashboard();
   if (collection) loadArrears().then(renderCollection).catch((error) => { $("collectionBody").innerHTML = `<tr><td colspan="12">${esc(error.message)}</td></tr>`; });
   if (knowledge) openKnowledgePage();
@@ -1281,7 +1290,8 @@ $("nav").addEventListener("click", (event) => {
   if (complaints) loadComplaints();
   if (repairs) loadRepairs();
   if (notifications) loadNotifications();
-  if (!messages && !accounts && !complaints && !repairs && !notifications && !dashboard && !collection && !knowledge) {
+  if (renewals) loadRenewals();
+  if (!messages && !accounts && !complaints && !repairs && !notifications && !dashboard && !collection && !knowledge && !renewals) {
     $("otherTitle").textContent = navLabel(item);
     $("otherSub").textContent = item.dataset.desc || "正式收發都在訊息中心。";
   }
@@ -1866,6 +1876,7 @@ setInterval(() => { if (state.token) refresh().catch(() => {}); }, 3000);
   setInterval(() => { if (state.token && complaintsVisible()) loadComplaints(); }, 15000);
   setInterval(() => { if (state.token && repairsVisible()) loadRepairs(); }, 8000);
   setInterval(() => { if (state.token) pollNotifications().catch(() => {}); }, 4000);
+  setInterval(() => { if (state.token && renewalsVisible() && renewalsCalling()) loadRenewals({ quiet: true }); }, 4000);
 
 if (state.token) {
   showApp();
@@ -2330,7 +2341,8 @@ function notifyKindLabel(kind) {
     missing_document: "缺件",
     failure: "失敗",
     info: "通知",
-    overdue: "逾時未處理"
+    overdue: "逾時未處理",
+    renewal_complaint: "續約客訴"
   }[kind] || "通知";
 }
 
@@ -2345,7 +2357,9 @@ function renderNotifications() {
     <article class="notify-item${item.read ? "" : " is-unread"}" data-id="${esc(item.id)}">
       <div class="notify-item-top">
         <div>
-          <span class="badge ${item.kind === "failure" || item.kind === "missing_document" ? "b-red" : item.kind === "repair_filed" ? "b-green" : "b-orange"}">${esc(notifyKindLabel(item.kind))}</span>
+          <span class="badge ${item.kind === "failure" || item.kind === "missing_document" || item.sensitive ? "b-red" : item.kind === "repair_filed" ? "b-green" : "b-orange"}">${esc(notifyKindLabel(item.kind))}</span>
+          ${item.sensitive ? '<span class="badge b-red">敏感</span>' : ""}
+          ${item.priority === "high" ? '<span class="badge b-orange">高優先</span>' : ""}
           <h3>${esc(item.title)}</h3>
         </div>
         <span class="muted">${esc(dateTime(item.createdAt))}</span>
@@ -2519,4 +2533,326 @@ $("notificationsList").addEventListener("click", async (event) => {
   }
   const thread = event.target.closest("[data-open-thread]");
   if (thread) openThreadFromComplaint(thread.dataset.openThread).catch((error) => toast(error.message));
+});
+
+const RENEWAL_STATUS_LABEL = {
+  pending: "待確認",
+  confirmed: "已確認",
+  calling: "撥打中",
+  done: "已完成",
+  failed: "失敗",
+  skipped: "已略過"
+};
+
+function renewalsVisible() {
+  return !$("renewalsPage").hidden;
+}
+
+function renewalsCalling() {
+  return (state.renewals || []).some((item) => item.status === "calling" || item.status === "confirmed");
+}
+
+function renewalStatusClass(status) {
+  if (status === "done") return "b-green";
+  if (status === "failed") return "b-red";
+  if (status === "calling" || status === "confirmed") return "b-orange";
+  if (status === "skipped") return "b-gray";
+  return "b-orange";
+}
+
+function renewalResultBadge(item) {
+  if (item.status === "failed") return "未接通";
+  const intent = String(item.renewalIntent || "").trim();
+  const text = intent.toLowerCase();
+  if (!intent) return "";
+  if (["要續約", "續約", "yes", "renew"].includes(intent) || text.includes("要續") || text === "yes") return "要續約";
+  if (["不續約", "不續", "no"].includes(intent) || text.includes("不續")) return "不續約";
+  if (intent.includes("考慮") || text.includes("consider")) return "考慮中";
+  if (intent.includes("非本人") || intent.includes("不是本人") || text.includes("wrong")) return "非本人";
+  if (intent.includes("再撥") || intent.includes("稍後") || text.includes("callback")) return "稍後再撥";
+  if (intent.includes("未接通")) return "未接通";
+  return intent;
+}
+
+function renewalResultClass(label) {
+  if (label === "要續約") return "b-green";
+  if (label === "不續約" || label === "未接通") return "b-red";
+  if (label === "考慮中" || label === "稍後再撥") return "b-orange";
+  return "b-gray";
+}
+
+function fillRenewalFilters(months) {
+  const monthSelect = $("renewalMonth");
+  const countySelect = $("renewalCounty");
+  const currentMonth = state.renewalMonth;
+  const currentCounty = state.renewalCounty;
+  const monthValues = [...new Set([...(months || []), currentMonth].filter(Boolean))].sort();
+  monthSelect.innerHTML = '<option value="">全部月份</option>' + monthValues.map((month) =>
+    `<option value="${esc(month)}"${month === currentMonth ? " selected" : ""}>${esc(month)}</option>`
+  ).join("");
+  const counties = state.roster.counties || [];
+  countySelect.innerHTML = '<option value="">全部縣市</option>' + counties.map((county) =>
+    `<option value="${esc(county)}"${county === currentCounty ? " selected" : ""}>${esc(county)}</option>`
+  ).join("");
+}
+
+async function loadRenewals(options = {}) {
+  const box = $("renewalsBoard");
+  const params = new URLSearchParams();
+  if (state.renewalStatus) params.set("status", state.renewalStatus);
+  if (state.renewalMonth) params.set("month", state.renewalMonth);
+  if (state.renewalCounty) params.set("county", state.renewalCounty);
+  try {
+    const data = await api("/api/renewals?" + params.toString());
+    state.renewals = data.renewals || [];
+    fillRenewalFilters(data.months || []);
+    renderRenewals();
+  } catch (error) {
+    if (!options.quiet) box.innerHTML = '<div class="accounts-empty">' + esc(error.message) + "</div>";
+  }
+}
+
+function renewalCanCall(item) {
+  return item.status === "pending" || item.status === "failed";
+}
+
+function renderRenewals() {
+  const list = state.renewals || [];
+  const box = $("renewalsBoard");
+  $("renewalCountBadge").textContent = list.length + " 筆";
+  const selected = [...state.renewalSelected].filter((id) => list.some((item) => item.id === id && renewalCanCall(item)));
+  state.renewalSelected = new Set(selected);
+  $("renewalBulkCall").disabled = selected.length === 0;
+  if (!list.length) {
+    box.innerHTML = '<div class="accounts-empty"><div class="empty-icon">☎</div><strong>目前沒有續約名單</strong><div>公司系統串接後會自動帶入合約剩兩個月的名單；目前可手動新增或匯入 CSV</div></div>';
+    return;
+  }
+  const rowsHtml = list.map((item) => renewalRowHtml(item)).join("");
+  const cardsHtml = list.map((item) => renewalCardHtml(item)).join("");
+  box.innerHTML = `<div class="account-table-wrap renewal-table-wrap"><table class="renewal-table"><thead><tr>
+    <th></th><th>案件</th><th>對象</th><th>電話</th><th>地址</th><th>到期日</th><th>專員</th><th>狀態</th><th>結果</th><th>操作</th>
+  </tr></thead><tbody>${rowsHtml}</tbody></table></div><div class="renewal-cards">${cardsHtml}</div>`;
+}
+
+function renewalRowHtml(item) {
+  const result = renewalResultBadge(item);
+  return `<tr data-id="${esc(item.id)}">
+    <td>${renewalCanCall(item) ? `<input type="checkbox" data-renewal-select="${esc(item.id)}"${state.renewalSelected.has(item.id) ? " checked" : ""} aria-label="選取 ${esc(item.customerName)}">` : ""}</td>
+    <td>${esc(item.caseId)}<small class="muted">${esc(item.role)}</small></td>
+    <td>${esc(item.customerName)}</td>
+    <td>${esc(item.phoneMasked || item.phone)}</td>
+    <td class="wrap">${esc(item.propertyAddress || "—")}<small class="muted">${esc(item.county || "")}</small></td>
+    <td>${esc(item.leaseEndDate)}</td>
+    <td>${esc(item.specialistName || "—")}</td>
+    <td><span class="badge ${renewalStatusClass(item.status)}">${esc(RENEWAL_STATUS_LABEL[item.status] || item.status)}</span></td>
+    <td>${result ? `<span class="badge ${renewalResultClass(result)}">${esc(result)}</span>` : "—"}<div class="renewal-summary">${esc(item.summary || item.failReason || "")}</div></td>
+    <td><div class="renewal-actions">${renewalActionButtons(item)}</div></td>
+  </tr>`;
+}
+
+function renewalCardHtml(item) {
+  const result = renewalResultBadge(item);
+  return `<article class="renewal-card" data-id="${esc(item.id)}">
+    <div class="renewal-card-top">
+      <div>
+        ${renewalCanCall(item) ? `<input type="checkbox" data-renewal-select="${esc(item.id)}"${state.renewalSelected.has(item.id) ? " checked" : ""} aria-label="選取 ${esc(item.customerName)}">` : ""}
+        <b>${esc(item.customerName)}</b>
+        <div class="muted">${esc(item.role)} · ${esc(item.caseId)}</div>
+      </div>
+      <span class="badge ${renewalStatusClass(item.status)}">${esc(RENEWAL_STATUS_LABEL[item.status] || item.status)}</span>
+    </div>
+    <div>${esc(item.phoneMasked || "")} · 到期 ${esc(item.leaseEndDate)}</div>
+    <div class="muted">${esc(item.propertyAddress || "—")} · ${esc(item.county || "")}</div>
+    ${result ? `<span class="badge ${renewalResultClass(result)}">${esc(result)}</span>` : ""}
+    <div class="renewal-summary">${esc(item.summary || item.failReason || "")}</div>
+    <div class="renewal-actions">${renewalActionButtons(item)}</div>
+  </article>`;
+}
+
+function renewalActionButtons(item) {
+  const call = renewalCanCall(item)
+    ? `<button class="btn primary btn-sm" type="button" data-renewal-call="${esc(item.id)}">確認撥打</button>`
+    : "";
+  const skip = item.status === "pending" || item.status === "failed"
+    ? `<button class="btn ghost btn-sm" type="button" data-renewal-skip="${esc(item.id)}">略過</button>`
+    : "";
+  const edit = item.status !== "calling"
+    ? `<button class="btn ghost btn-sm" type="button" data-renewal-edit="${esc(item.id)}">編輯</button>`
+    : "";
+  return call + skip + edit;
+}
+
+function renewalFormHtml(item = {}) {
+  const counties = state.roster.counties || [];
+  return `<form class="repair-form" id="renewalEditForm" data-id="${esc(item.id || "")}">
+    <label class="field">案件編號<input class="input" name="caseId" value="${esc(item.caseId || "")}" ${item.id ? "readonly" : "required"}></label>
+    <label class="field">角色
+      <select name="role" ${item.id ? "disabled" : ""}>
+        <option ${item.role === "房東" ? "selected" : ""}>房東</option>
+        <option ${item.role === "房客" || !item.role ? "selected" : ""}>房客</option>
+      </select>
+    </label>
+    <label class="field">姓名<input class="input" name="customerName" value="${esc(item.customerName || "")}" required></label>
+    <label class="field">電話<input class="input" name="phone" value="${esc(item.phone || "")}" required placeholder="09xxxxxxxx"></label>
+    <label class="field">地址<input class="input" name="propertyAddress" value="${esc(item.propertyAddress || "")}"></label>
+    <label class="field">縣市
+      <select name="county">${["", ...counties].map((county) => `<option value="${esc(county)}" ${county === item.county ? "selected" : ""}>${esc(county || "未填")}</option>`).join("")}</select>
+    </label>
+    <label class="field">到期日<input class="input" name="leaseEndDate" type="date" value="${esc(item.leaseEndDate || "")}" required></label>
+    <label class="field">負責專員<input class="input" name="specialistName" value="${esc(item.specialistName || "")}"></label>
+    <label class="field">備註<textarea class="input" name="notes" rows="3">${esc(item.notes || "")}</textarea></label>
+    <div class="detail-actions"><button class="btn primary" type="submit">${item.id ? "儲存" : "新增"}</button></div>
+  </form>`;
+}
+
+function openRenewalAdd() {
+  $("renewalModalTitle").textContent = "手動新增續約名單";
+  $("renewalModalBody").innerHTML = renewalFormHtml();
+  openDialog("renewalModal");
+}
+
+function openRenewalImport() {
+  $("renewalModalTitle").textContent = "匯入 CSV";
+  $("renewalModalBody").innerHTML = `<form id="renewalImportForm">
+    <p>欄位：case_id, 角色, 姓名, 電話, 地址, 縣市, 到期日, 負責專員。相同案件編號加角色會略過，不會重複建立。</p>
+    <label class="field">CSV 內容<textarea class="input" name="csv" rows="10" required placeholder="case_id,角色,姓名,電話,地址,縣市,到期日,負責專員"></textarea></label>
+    <label class="field">或選擇檔案<input class="input" id="renewalCsvFile" type="file" accept=".csv,text/csv"></label>
+    <div class="detail-actions"><button class="btn primary" type="submit">匯入</button></div>
+  </form>`;
+  openDialog("renewalModal");
+}
+
+function openRenewalEdit(id) {
+  const item = state.renewals.find((row) => row.id === id);
+  if (!item) return;
+  $("renewalModalTitle").textContent = "編輯續約名單";
+  $("renewalModalBody").innerHTML = renewalFormHtml(item);
+  openDialog("renewalModal");
+}
+
+function openRenewalCallConfirm(ids) {
+  const rows = ids.map((id) => state.renewals.find((item) => item.id === id)).filter(Boolean);
+  if (!rows.length) return;
+  $("renewalModalTitle").textContent = rows.length > 1 ? "確認批次撥打" : "確認撥打";
+  $("renewalModalBody").innerHTML = `
+    <p>請確認以下資料後再撥打。電話只會在您按下確認後送出，系統不會自動撥號。</p>
+    <div class="renewal-confirm-list">${rows.map((item) => `
+      <div class="renewal-confirm-item">
+        <b>${esc(item.customerName)}</b>
+        <div>電話 ${esc(item.phoneMasked || "")}</div>
+        <div>到期日 ${esc(item.leaseEndDate)}</div>
+      </div>`).join("")}</div>
+    <div class="detail-actions">
+      <button class="btn ghost" type="button" id="renewalCallCancel">取消</button>
+      <button class="btn primary" type="button" id="renewalCallConfirm" data-ids="${esc(rows.map((item) => item.id).join(","))}">確認撥打</button>
+    </div>`;
+  openDialog("renewalModal");
+}
+
+$("reloadRenewals")?.addEventListener("click", () => loadRenewals());
+$("openRenewalAdd")?.addEventListener("click", openRenewalAdd);
+$("openRenewalImport")?.addEventListener("click", openRenewalImport);
+$("renewalStatus")?.addEventListener("change", (event) => { state.renewalStatus = event.target.value; loadRenewals(); });
+$("renewalMonth")?.addEventListener("change", (event) => { state.renewalMonth = event.target.value; loadRenewals(); });
+$("renewalCounty")?.addEventListener("change", (event) => { state.renewalCounty = event.target.value; loadRenewals(); });
+$("renewalBulkCall")?.addEventListener("click", () => openRenewalCallConfirm([...state.renewalSelected]));
+$("renewalModalClose")?.addEventListener("click", () => closeDialog("renewalModal"));
+$("renewalModal")?.addEventListener("click", (event) => {
+  if (event.target.id === "renewalModal") closeDialog("renewalModal");
+});
+$("renewalsBoard")?.addEventListener("change", (event) => {
+  const box = event.target.closest("[data-renewal-select]");
+  if (!box) return;
+  if (box.checked) state.renewalSelected.add(box.dataset.renewalSelect);
+  else state.renewalSelected.delete(box.dataset.renewalSelect);
+  $("renewalBulkCall").disabled = state.renewalSelected.size === 0;
+});
+$("renewalsBoard")?.addEventListener("click", async (event) => {
+  const call = event.target.closest("[data-renewal-call]");
+  if (call) {
+    openRenewalCallConfirm([call.dataset.renewalCall]);
+    return;
+  }
+  const skip = event.target.closest("[data-renewal-skip]");
+  if (skip) {
+    try {
+      await api("/api/renewals/" + encodeURIComponent(skip.dataset.renewalSkip), { method: "PATCH", body: JSON.stringify({ skip: true }) });
+      toast("已略過這筆名單");
+      await loadRenewals();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  const edit = event.target.closest("[data-renewal-edit]");
+  if (edit) openRenewalEdit(edit.dataset.renewalEdit);
+});
+$("renewalModalBody")?.addEventListener("click", async (event) => {
+  if (event.target.id === "renewalCallCancel") {
+    closeDialog("renewalModal");
+    return;
+  }
+  if (event.target.id !== "renewalCallConfirm") return;
+  const ids = String(event.target.dataset.ids || "").split(",").filter(Boolean);
+  event.target.disabled = true;
+  try {
+    if (ids.length === 1) {
+      await api("/api/renewals/" + encodeURIComponent(ids[0]) + "/call", { method: "POST", body: JSON.stringify({ confirm: true }) });
+    } else {
+      await api("/api/renewals/call-bulk", { method: "POST", body: JSON.stringify({ confirm: true, ids }) });
+    }
+    closeDialog("renewalModal");
+    toast(ids.length > 1 ? "已送出批次撥打" : "已送出撥打");
+    state.renewalSelected = new Set();
+    await loadRenewals();
+  } catch (error) {
+    event.target.disabled = false;
+    toast(error.message);
+  }
+});
+$("renewalModalBody")?.addEventListener("change", async (event) => {
+  if (event.target.id !== "renewalCsvFile") return;
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const text = await file.text();
+  const area = $("renewalImportForm")?.querySelector("textarea[name=csv]");
+  if (area) area.value = text;
+});
+$("renewalModalBody")?.addEventListener("submit", async (event) => {
+  const addForm = event.target.closest("#renewalEditForm");
+  const importForm = event.target.closest("#renewalImportForm");
+  if (!addForm && !importForm) return;
+  event.preventDefault();
+  try {
+    if (importForm) {
+      const csv = importForm.csv.value;
+      const result = await api("/api/renewals/import", { method: "POST", body: JSON.stringify({ csv }) });
+      closeDialog("renewalModal");
+      toast(`匯入完成：新增 ${result.created || 0}、略過 ${result.skipped || 0}`);
+      await loadRenewals();
+      return;
+    }
+    const payload = {
+      caseId: addForm.caseId.value,
+      role: addForm.role.value,
+      customerName: addForm.customerName.value,
+      phone: addForm.phone.value,
+      propertyAddress: addForm.propertyAddress.value,
+      county: addForm.county.value,
+      leaseEndDate: addForm.leaseEndDate.value,
+      specialistName: addForm.specialistName.value,
+      notes: addForm.notes.value
+    };
+    if (addForm.dataset.id) {
+      await api("/api/renewals/" + encodeURIComponent(addForm.dataset.id), { method: "PATCH", body: JSON.stringify(payload) });
+      toast("續約名單已更新");
+    } else {
+      await api("/api/renewals", { method: "POST", body: JSON.stringify(payload) });
+      toast("已新增續約名單");
+    }
+    closeDialog("renewalModal");
+    await loadRenewals();
+  } catch (error) {
+    toast(error.message);
+  }
 });

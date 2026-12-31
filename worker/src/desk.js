@@ -22,6 +22,7 @@ import {
   isRosterCounty,
   normalizeAccountRole,
   parseCounty,
+  parseCounty as parseRenewalCounty,
   parseCountyList,
   publicRoster,
   resolveStaffRegion,
@@ -41,6 +42,22 @@ import {
 } from "./blocked-words.js";
 import { BUILD_VERSION } from "./version.js";
 import { normalizeNavOrder, parseStoredPrefs } from "./prefs.js";
+import {
+  RENEWAL_STATUSES,
+  badRequest as renewalBadRequest,
+  extractCallAnalysis,
+  forbidden as renewalForbidden,
+  isValidE164Tw,
+  monthKey,
+  normalizeLeaseEndDate,
+  notFound as renewalNotFound,
+  parseRenewalCsv,
+  parseRenewalInput,
+  publicRenewal,
+  renewalCountyAllowed,
+  renewalIdFromCall,
+  webhookFailureReason
+} from "./renewals.js";
 
 const HANDOFF = /轉人工|找客服|真人客服|客服人員|我要客訴|我要投訴/;
 const REGIONS = ["未分區", "北區", "中區", "南區"];
@@ -254,6 +271,8 @@ export class Desk extends DurableObject {
       );
       this.migrateNormalThreads();
       this.migrateBlockedWords();
+      this.migrateRenewals();
+      this.migrateNotificationFlags();
       await this.scheduleAlarm();
     });
   }
@@ -2240,20 +2259,23 @@ export class Desk extends DurableObject {
     return { ok: true, notification: this.createNotification(data) };
   }
 
-  createNotification({ kind, title, body, repairId, threadId }) {
+  createNotification({ kind, title, body, repairId, threadId, sensitive, priority, county }) {
     const id = crypto.randomUUID();
     const now = Date.now();
     const safeKind = NOTIFICATION_KINDS.includes(kind) ? kind : "info";
     const safeTitle = cleanText(title).slice(0, 80) || notificationTitle(safeKind);
     this.ctx.storage.sql.exec(
-      "INSERT INTO notifications (id, kind, title, body, repair_id, thread_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO notifications (id, kind, title, body, repair_id, thread_id, created_at, sensitive, priority, county) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       safeKind,
       safeTitle,
       cleanText(body || "").slice(0, 500),
       String(repairId || ""),
       String(threadId || ""),
-      now
+      now,
+      sensitive ? 1 : 0,
+      String(priority || ""),
+      String(county || "")
     );
     return this.publicNotification(
       rows(this.ctx.storage.sql.exec("SELECT * FROM notifications WHERE id = ?", id))[0],
@@ -2264,12 +2286,19 @@ export class Desk extends DurableObject {
   notificationVisible(row, user) {
     if (!user) return true;
     const threadId = String(row.thread_id || row.threadId || "");
-    if (!threadId) return true;
-    try {
-      return this.canAccessThread(this.thread(threadId), user);
-    } catch {
-      return normalizeAccountRole(user.role) === "admin" || user.username === "admin";
+    if (threadId) {
+      try {
+        return this.canAccessThread(this.thread(threadId), user);
+      } catch {
+        return normalizeAccountRole(user.role) === "admin" || user.username === "admin";
+      }
     }
+    const county = String(row.county || "");
+    if (county) {
+      const routing = user.routing || this.routingFor(user);
+      return renewalCountyAllowed({ county }, user, routing);
+    }
+    return true;
   }
 
   listNotifications(username, filters = {}) {
@@ -2373,9 +2402,364 @@ export class Desk extends DurableObject {
       body: row.body || "",
       repairId: row.repair_id || "",
       threadId: row.thread_id || "",
+      sensitive: Boolean(row.sensitive),
+      priority: row.priority || "",
+      county: row.county || "",
       read: Boolean(read),
       createdAt: row.created_at
     };
+  }
+
+  migrateNotificationFlags() {
+    const cols = this.ctx.storage.sql.exec("PRAGMA table_info(notifications)").toArray().map((c) => c.name);
+    if (!cols.includes("sensitive")) this.ctx.storage.sql.exec("ALTER TABLE notifications ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0");
+    if (!cols.includes("priority")) this.ctx.storage.sql.exec("ALTER TABLE notifications ADD COLUMN priority TEXT NOT NULL DEFAULT ''");
+    if (!cols.includes("county")) this.ctx.storage.sql.exec("ALTER TABLE notifications ADD COLUMN county TEXT NOT NULL DEFAULT ''");
+  }
+
+  migrateRenewals() {
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS renewal_calls (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      customer_name TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      property_address TEXT NOT NULL DEFAULT '',
+      county TEXT NOT NULL DEFAULT '',
+      lease_end_date TEXT NOT NULL DEFAULT '',
+      specialist_name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      retell_call_id TEXT NOT NULL DEFAULT '',
+      renewal_intent TEXT NOT NULL DEFAULT '',
+      wants_changes TEXT NOT NULL DEFAULT '',
+      callback_time TEXT NOT NULL DEFAULT '',
+      not_renew_reason TEXT NOT NULL DEFAULT '',
+      complaint INTEGER NOT NULL DEFAULT 0,
+      summary TEXT NOT NULL DEFAULT '',
+      recording_url TEXT NOT NULL DEFAULT '',
+      duration INTEGER,
+      disconnection_reason TEXT NOT NULL DEFAULT '',
+      fail_reason TEXT NOT NULL DEFAULT '',
+      call_attempt INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT '',
+      confirmed_by TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      confirmed_at INTEGER,
+      called_at INTEGER,
+      completed_at INTEGER
+    )`);
+    this.ctx.storage.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS renewal_calls_case_role ON renewal_calls(case_id, role)");
+    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS renewal_calls_status ON renewal_calls(status, lease_end_date)");
+    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS renewal_calls_retell ON renewal_calls(retell_call_id)");
+  }
+
+  renewalRow(id) {
+    return rows(this.ctx.storage.sql.exec("SELECT * FROM renewal_calls WHERE id = ?", String(id)))[0] || null;
+  }
+
+  renewalByCaseRole(caseId, role) {
+    return rows(this.ctx.storage.sql.exec(
+      "SELECT * FROM renewal_calls WHERE case_id = ? AND role = ?",
+      String(caseId),
+      String(role)
+    ))[0] || null;
+  }
+
+  renewalByRetellId(callId) {
+    if (!callId) return null;
+    return rows(this.ctx.storage.sql.exec(
+      "SELECT * FROM renewal_calls WHERE retell_call_id = ?",
+      String(callId)
+    ))[0] || null;
+  }
+
+  assertRenewalAccess(id, user) {
+    const row = this.renewalRow(id);
+    if (!row) throw renewalNotFound();
+    const routing = user?.routing || this.routingFor(user);
+    if (!renewalCountyAllowed(row, user, routing)) throw renewalForbidden();
+    return row;
+  }
+
+  listRenewals(filters = {}) {
+    const user = filters.user || null;
+    const routing = user ? (user.routing || this.routingFor(user)) : null;
+    const status = String(filters.status || "").trim();
+    const month = String(filters.month || "").trim();
+    const county = parseRenewalCounty(filters.county || "") || String(filters.county || "").trim();
+    const items = rows(this.ctx.storage.sql.exec(
+      "SELECT * FROM renewal_calls ORDER BY lease_end_date ASC, created_at DESC"
+    ))
+      .filter((row) => !user || renewalCountyAllowed(row, user, routing))
+      .filter((row) => !status || row.status === status)
+      .filter((row) => !month || monthKey(row.lease_end_date) === month)
+      .filter((row) => !county || parseRenewalCounty(row.county) === county || row.county === county)
+      .map(publicRenewal);
+    const months = [...new Set(items.map((item) => monthKey(item.leaseEndDate)).filter(Boolean))].sort();
+    return { renewals: items, months };
+  }
+
+  addRenewal(body, user, source = "staff") {
+    const data = parseRenewalInput(body);
+    const routing = user ? (user.routing || this.routingFor(user)) : null;
+    if (user && !renewalCountyAllowed(data, user, routing)) throw renewalForbidden("沒有權限新增這個縣市的續約名單");
+    if (this.renewalByCaseRole(data.caseId, data.role)) {
+      throw Object.assign(new Error("這個案件編號與角色已在續約名單中"), { status: 409 });
+    }
+    return { ok: true, renewal: publicRenewal(this.insertRenewal(data, user, source)) };
+  }
+
+  insertRenewal(data, user, source) {
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO renewal_calls (
+        id, case_id, role, customer_name, phone, property_address, county, lease_end_date, specialist_name,
+        status, created_by, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+      id,
+      data.caseId,
+      data.role,
+      data.customerName,
+      data.phone,
+      data.propertyAddress,
+      data.county,
+      data.leaseEndDate,
+      data.specialistName,
+      source === "sync" ? "sync" : (user?.username || source || ""),
+      data.notes || "",
+      now,
+      now
+    );
+    return this.renewalRow(id);
+  }
+
+  importRenewals(csvText, user, { upsert = false, source = "staff" } = {}) {
+    const records = parseRenewalCsv(csvText);
+    return this.upsertRenewalRecords(records, user, { upsert, source });
+  }
+
+  syncRenewals(payload = {}) {
+    if (typeof payload === "string") return this.importRenewals(payload, null, { upsert: true, source: "sync" });
+    if (payload.csv) return this.importRenewals(payload.csv, null, { upsert: true, source: "sync" });
+    const list = Array.isArray(payload.rows) ? payload.rows : (Array.isArray(payload) ? payload : null);
+    if (!list) throw renewalBadRequest("請提供 rows 或 csv");
+    return this.upsertRenewalRecords(list, null, { upsert: true, source: "sync" });
+  }
+
+  upsertRenewalRecords(records, user, { upsert, source }) {
+    const created = [];
+    const updated = [];
+    const skipped = [];
+    const errors = [];
+    for (const record of records) {
+      try {
+        const data = parseRenewalInput(record);
+        const routing = user ? (user.routing || this.routingFor(user)) : null;
+        if (user && !renewalCountyAllowed(data, user, routing)) {
+          skipped.push({ caseId: data.caseId, role: data.role, reason: "縣市不在負責範圍" });
+          continue;
+        }
+        const existing = this.renewalByCaseRole(data.caseId, data.role);
+        if (existing) {
+          if (!upsert) {
+            skipped.push({ caseId: data.caseId, role: data.role, reason: "重複" });
+            continue;
+          }
+          if (existing.status === "calling") {
+            skipped.push({ caseId: data.caseId, role: data.role, reason: "通話進行中" });
+            continue;
+          }
+          this.ctx.storage.sql.exec(
+            `UPDATE renewal_calls SET customer_name = ?, phone = ?, property_address = ?, county = ?, lease_end_date = ?, specialist_name = ?, notes = CASE WHEN ? = '' THEN notes ELSE ? END, updated_at = ? WHERE id = ?`,
+            data.customerName,
+            data.phone,
+            data.propertyAddress,
+            data.county,
+            data.leaseEndDate,
+            data.specialistName,
+            data.notes || "",
+            data.notes || "",
+            Date.now(),
+            existing.id
+          );
+          updated.push(publicRenewal(this.renewalRow(existing.id)));
+          continue;
+        }
+        created.push(publicRenewal(this.insertRenewal(data, user, source)));
+      } catch (error) {
+        errors.push({
+          line: record.line,
+          caseId: record.caseId || record.case_id || "",
+          error: error instanceof Error ? error.message : "資料不正確"
+        });
+      }
+    }
+    return { ok: true, created: created.length, updated: updated.length, skipped: skipped.length, errors, rows: { created, updated, skipped } };
+  }
+
+  patchRenewal(id, body, user) {
+    const row = this.assertRenewalAccess(id, user);
+    if (row.status === "calling") throw renewalBadRequest("通話進行中，暫時不能修改");
+    const next = { ...row };
+    if (body.skip === true || body.status === "skipped") {
+      next.status = "skipped";
+    } else if (body.status && body.status !== row.status) {
+      if (!RENEWAL_STATUSES.includes(body.status)) throw renewalBadRequest("狀態不正確");
+      if (body.status !== "skipped" && body.status !== "pending") throw renewalBadRequest("只能改回待撥或略過");
+      next.status = body.status;
+    }
+    if (body.customerName !== undefined || body.customer_name !== undefined || body.姓名 !== undefined) {
+      next.customer_name = String(body.customerName ?? body.customer_name ?? body.姓名 ?? "").trim().slice(0, 80);
+    }
+    if (body.phone !== undefined || body.電話 !== undefined) {
+      const parsed = parseRenewalInput({
+        caseId: row.case_id,
+        role: row.role,
+        customerName: next.customer_name,
+        phone: body.phone ?? body.電話,
+        leaseEndDate: row.lease_end_date
+      });
+      next.phone = parsed.phone;
+    }
+    if (body.propertyAddress !== undefined || body.property_address !== undefined || body.地址 !== undefined) {
+      next.property_address = String(body.propertyAddress ?? body.property_address ?? body.地址 ?? "").trim().slice(0, 200);
+    }
+    if (body.county !== undefined || body.縣市 !== undefined) {
+      next.county = parseRenewalCounty(body.county ?? body.縣市) || String(body.county ?? body.縣市 ?? "").trim();
+      const routing = user?.routing || this.routingFor(user);
+      if (!renewalCountyAllowed(next, user, routing)) throw renewalForbidden("沒有權限改到這個縣市");
+    }
+    if (body.leaseEndDate !== undefined || body.lease_end_date !== undefined || body.到期日 !== undefined) {
+      const date = normalizeLeaseEndDate(body.leaseEndDate ?? body.lease_end_date ?? body.到期日);
+      if (!date) throw renewalBadRequest("到期日格式不正確");
+      next.lease_end_date = date;
+    }
+    if (body.specialistName !== undefined || body.specialist_name !== undefined || body.負責專員 !== undefined) {
+      next.specialist_name = String(body.specialistName ?? body.specialist_name ?? body.負責專員 ?? "").trim().slice(0, 40);
+    }
+    if (body.notes !== undefined || body.note !== undefined) {
+      next.notes = String(body.notes ?? body.note ?? "").trim().slice(0, 500);
+    }
+    this.ctx.storage.sql.exec(
+      `UPDATE renewal_calls SET customer_name = ?, phone = ?, property_address = ?, county = ?, lease_end_date = ?, specialist_name = ?, status = ?, notes = ?, updated_at = ? WHERE id = ?`,
+      next.customer_name,
+      next.phone,
+      next.property_address,
+      next.county,
+      next.lease_end_date,
+      next.specialist_name,
+      next.status,
+      next.notes,
+      Date.now(),
+      row.id
+    );
+    return { ok: true, renewal: publicRenewal(this.renewalRow(row.id)) };
+  }
+
+  beginRenewalCall(id, user) {
+    const row = this.assertRenewalAccess(id, user);
+    if (row.status !== "pending" && row.status !== "failed") {
+      throw Object.assign(new Error("只有待撥或失敗的名單可以撥打"), { status: 409 });
+    }
+    if (!isValidE164Tw(row.phone)) throw renewalBadRequest("電話格式不正確，無法撥打");
+    const attempt = (Number(row.call_attempt) || 0) + 1;
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE renewal_calls SET status = 'calling', confirmed_by = ?, confirmed_at = ?, called_at = ?, call_attempt = ?, fail_reason = '', updated_at = ? WHERE id = ?`,
+      user?.username || "",
+      now,
+      now,
+      attempt,
+      now,
+      row.id
+    );
+    return { renewal: this.renewalRow(row.id), attempt };
+  }
+
+  finishRenewalCall(id, result = {}) {
+    const row = this.renewalRow(id);
+    if (!row) throw renewalNotFound();
+    const now = Date.now();
+    if (result.ok) {
+      this.ctx.storage.sql.exec(
+        "UPDATE renewal_calls SET status = 'calling', retell_call_id = ?, updated_at = ? WHERE id = ?",
+        String(result.callId || ""),
+        now,
+        id
+      );
+    } else {
+      this.ctx.storage.sql.exec(
+        "UPDATE renewal_calls SET status = 'failed', fail_reason = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+        String(result.error || "撥打失敗").slice(0, 200),
+        now,
+        now,
+        id
+      );
+    }
+    return { ok: Boolean(result.ok), renewal: publicRenewal(this.renewalRow(id)) };
+  }
+
+  applyRetellWebhook(payload = {}) {
+    const event = String(payload.event || "");
+    if (event !== "call_ended" && event !== "call_analyzed") return { ok: true, ignored: true };
+    const call = payload.call || {};
+    const renewalId = renewalIdFromCall(call);
+    const row = (renewalId && this.renewalRow(renewalId)) || this.renewalByRetellId(call.call_id);
+    if (!row) return { ok: true, ignored: true };
+    const extracted = extractCallAnalysis(call);
+    const failReason = webhookFailureReason(extracted);
+    const now = Date.now();
+    const nextStatus = failReason ? "failed" : (event === "call_analyzed" || row.status === "done" ? "done" : row.status === "failed" ? "failed" : "calling");
+    const complaint = extracted.complaint || Boolean(row.complaint);
+    this.ctx.storage.sql.exec(
+      `UPDATE renewal_calls SET
+        retell_call_id = CASE WHEN ? = '' THEN retell_call_id ELSE ? END,
+        renewal_intent = CASE WHEN ? = '' THEN renewal_intent ELSE ? END,
+        wants_changes = CASE WHEN ? = '' THEN wants_changes ELSE ? END,
+        callback_time = CASE WHEN ? = '' THEN callback_time ELSE ? END,
+        not_renew_reason = CASE WHEN ? = '' THEN not_renew_reason ELSE ? END,
+        complaint = ?,
+        summary = CASE WHEN ? = '' THEN summary ELSE ? END,
+        recording_url = CASE WHEN ? = '' THEN recording_url ELSE ? END,
+        duration = COALESCE(?, duration),
+        disconnection_reason = CASE WHEN ? = '' THEN disconnection_reason ELSE ? END,
+        fail_reason = CASE WHEN ? = '' THEN fail_reason ELSE ? END,
+        status = ?,
+        updated_at = ?,
+        completed_at = CASE WHEN ? IN ('done', 'failed') THEN ? ELSE completed_at END
+      WHERE id = ?`,
+      String(call.call_id || ""),
+      String(call.call_id || ""),
+      extracted.renewalIntent, extracted.renewalIntent,
+      extracted.wantsChanges, extracted.wantsChanges,
+      extracted.callbackTime, extracted.callbackTime,
+      extracted.notRenewReason, extracted.notRenewReason,
+      complaint ? 1 : 0,
+      extracted.summary, extracted.summary,
+      extracted.recordingUrl, extracted.recordingUrl,
+      extracted.duration,
+      extracted.disconnectionReason, extracted.disconnectionReason,
+      failReason, failReason,
+      nextStatus,
+      now,
+      nextStatus,
+      now,
+      row.id
+    );
+    if (complaint && !row.complaint) {
+      this.createNotification({
+        kind: "renewal_complaint",
+        title: "續約通話出現客訴",
+        body: extracted.summary || `${row.customer_name} 的續約通話標示為客訴，請儘速跟進。`,
+        sensitive: true,
+        priority: "high",
+        county: row.county
+      });
+    }
+    return { ok: true, renewal: publicRenewal(this.renewalRow(row.id)) };
   }
 
   resolveRepairMediaIds(threadId, value, requiredList = false) {
@@ -2989,7 +3373,7 @@ function publicComplaint(row) {
 const REPAIR_STATUSES = ["待處理", "已建檔"];
 const CASE_KINDS = ["代管", "業務"];
 const ATTACHMENT_KINDS = ["修繕前", "修繕中", "修繕後", "發票", "其他"];
-const NOTIFICATION_KINDS = ["repair_new", "repair_filed", "duplicate", "missing_document", "failure", "info", "overdue"];
+const NOTIFICATION_KINDS = ["repair_new", "repair_filed", "duplicate", "missing_document", "failure", "info", "overdue", "renewal_complaint"];
 const MAX_ATTACHMENT_BYTES = 8_000_000;
 const ATTACHMENT_TYPES = new Set([
   "image/jpeg", "image/png", "image/gif", "image/webp",
@@ -3020,7 +3404,8 @@ function notificationTitle(kind) {
     missing_document: "修繕缺件",
     failure: "修繕處理失敗",
     info: "客服通知",
-    overdue: "敏感案件仍在等待人工"
+    overdue: "敏感案件仍在等待人工",
+    renewal_complaint: "續約通話出現客訴"
   }[kind] || "客服通知";
 }
 

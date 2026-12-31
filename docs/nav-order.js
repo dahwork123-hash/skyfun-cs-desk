@@ -8,6 +8,7 @@
     "notifications",
     "contracts",
     "collection",
+    "renewals",
     "knowledge",
     "automations",
     "accounts"

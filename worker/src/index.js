@@ -1,5 +1,12 @@
 import { Desk } from "./desk.js";
 import { CHUNK_BYTES, parseByteRange } from "./outbound.js";
+import {
+  RETELL_CREATE_CALL_URL,
+  RENEWAL_BULK_MAX,
+  buildRetellCallBody,
+  retellEnvMissing,
+  verifyRetellSignature
+} from "./renewals.js";
 
 export { Desk };
 
@@ -14,6 +21,12 @@ export default {
       }
       if (request.method === "POST" && url.pathname === "/api/grok/reply") {
         return await grokCallback(request, env);
+      }
+      if (request.method === "POST" && url.pathname === "/retell/webhook") {
+        return await retellWebhook(request, env);
+      }
+      if (request.method === "POST" && url.pathname === "/api/renewals/sync") {
+        return await renewalSync(request, env);
       }
       if (request.method === "GET" && url.pathname === "/api/health") {
         const health = await desk(env).health();
@@ -112,6 +125,10 @@ export default {
           return json({ error: "不支援的帳號操作" }, 400, request);
         }
         return json({ error: "找不到這個功能" }, 404, request);
+      }
+
+      if (url.pathname === "/api/renewals" || url.pathname.startsWith("/api/renewals/")) {
+        return await renewalApi(request, env, url, me);
       }
 
       if (request.method === "GET" && url.pathname === "/api/repairs") {
@@ -292,6 +309,136 @@ export default {
 
 function desk(env) {
   return env.DESK.getByName("inbox");
+}
+
+async function renewalSync(request, env) {
+  if (!env.GROK_CALLBACK_SECRET) return json({ error: "尚未設定 Grok callback secret" }, 503, request);
+  const token = bearer(request);
+  if (!token || !safeEqual(token, env.GROK_CALLBACK_SECRET)) return json({ error: "續約名單同步驗證失敗" }, 401, request);
+  const contentType = request.headers.get("Content-Type") || "";
+  const payload = contentType.includes("text/csv") || contentType.includes("text/plain")
+    ? { csv: await request.text() }
+    : await readJson(request);
+  return json(await desk(env).syncRenewals(payload), 200, request);
+}
+
+async function retellWebhook(request, env) {
+  if (!env.RETELL_API_KEY) return json({ error: "尚未設定 RETELL_API_KEY，無法驗證 Retell webhook" }, 503, request);
+  const raw = await request.text();
+  const signature = request.headers.get("x-retell-signature") || "";
+  const valid = await verifyRetellSignature(raw, signature, env.RETELL_API_KEY);
+  if (!valid) return new Response("invalid signature", { status: 401 });
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    return new Response("invalid json", { status: 400 });
+  }
+  await desk(env).applyRetellWebhook(payload);
+  return new Response(null, { status: 204 });
+}
+
+async function renewalApi(request, env, url, me) {
+  if (request.method === "GET" && url.pathname === "/api/renewals") {
+    return json(await desk(env).listRenewals({
+      status: url.searchParams.get("status") || "",
+      month: url.searchParams.get("month") || "",
+      county: url.searchParams.get("county") || "",
+      user: me
+    }), 200, request);
+  }
+  if (request.method === "POST" && url.pathname === "/api/renewals") {
+    const body = await readJson(request);
+    return json(await desk(env).addRenewal(body, me), 200, request);
+  }
+  if (request.method === "POST" && url.pathname === "/api/renewals/import") {
+    const contentType = request.headers.get("Content-Type") || "";
+    let csv = "";
+    if (contentType.includes("application/json")) {
+      const body = await readJson(request);
+      csv = body.csv ?? body.text ?? "";
+    } else {
+      csv = await request.text();
+    }
+    return json(await desk(env).importRenewals(csv, me), 200, request);
+  }
+  if (request.method === "POST" && url.pathname === "/api/renewals/call-bulk") {
+    const body = await readJson(request);
+    return json(await placeRenewalCalls(env, me, body.ids || body.renewalIds || [], body), 200, request);
+  }
+  const callMatch = url.pathname.match(/^\/api\/renewals\/([^/]+)\/call$/);
+  if (callMatch && request.method === "POST") {
+    const body = await readJson(request);
+    const result = await placeRenewalCalls(env, me, [decodeURIComponent(callMatch[1])], body);
+    if (result.results[0] && !result.results[0].ok) {
+      const failed = result.results[0];
+      return json({ error: failed.error, renewal: failed.renewal }, failed.status || 400, request);
+    }
+    return json(result.results[0] || result, 200, request);
+  }
+  const itemMatch = url.pathname.match(/^\/api\/renewals\/([^/]+)$/);
+  if (itemMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    return json(await desk(env).patchRenewal(decodeURIComponent(itemMatch[1]), body, me), 200, request);
+  }
+  return json({ error: "找不到這個功能" }, 404, request);
+}
+
+async function placeRenewalCalls(env, me, ids, body) {
+  if (body?.confirm !== true) {
+    throw Object.assign(new Error("請先確認後再撥打"), { status: 400 });
+  }
+  const missing = retellEnvMissing(env);
+  if (missing.length) {
+    throw Object.assign(new Error(`尚未設定 ${missing.join("、")}，無法撥打續約電話`), { status: 503 });
+  }
+  const unique = [...new Set((ids || []).map((id) => String(id || "").trim()).filter(Boolean))];
+  if (!unique.length) throw Object.assign(new Error("請選擇要撥打的名單"), { status: 400 });
+  if (unique.length > RENEWAL_BULK_MAX) {
+    throw Object.assign(new Error(`一次最多撥打 ${RENEWAL_BULK_MAX} 通`), { status: 400 });
+  }
+  const results = [];
+  for (const id of unique) {
+    results.push(await placeOneRenewalCall(env, me, id));
+  }
+  return { ok: results.every((item) => item.ok), results };
+}
+
+async function placeOneRenewalCall(env, me, id) {
+  let started;
+  try {
+    started = await desk(env).beginRenewalCall(id, me);
+  } catch (error) {
+    return { ok: false, id, status: error.status || 500, error: error.message };
+  }
+  const payload = buildRetellCallBody(started.renewal, env, started.attempt);
+  let response;
+  try {
+    response = await fetch(RETELL_CREATE_CALL_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.RETELL_API_KEY}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(payload)
+    });
+  } catch {
+    const failed = await desk(env).finishRenewalCall(id, { ok: false, error: "Retell 連線失敗" });
+    return { ok: false, id, status: 502, error: "Retell 連線失敗", renewal: failed.renewal };
+  }
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
+  if (!response.ok || !data.call_id) {
+    const message = data.message || data.error || `Retell 撥打失敗（${response.status}）`;
+    const failed = await desk(env).finishRenewalCall(id, { ok: false, error: message });
+    return { ok: false, id, status: 502, error: message, renewal: failed.renewal };
+  }
+  const done = await desk(env).finishRenewalCall(id, { ok: true, callId: data.call_id });
+  return { ok: true, id, renewal: done.renewal };
 }
 
 async function lineWebhook(request, env, ctx) {
@@ -645,7 +792,7 @@ function cors(request) {
   return {
     "Access-Control-Allow-Origin": origin || "*",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
     "Access-Control-Expose-Headers": "Accept-Ranges, Content-Range, Content-Length, Content-Disposition",
     Vary: "Origin"
   };

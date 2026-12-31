@@ -7,6 +7,7 @@ export const NAV_IDS = [
   "notifications",
   "contracts",
   "collection",
+  "renewals",
   "knowledge",
   "automations",
   "accounts"

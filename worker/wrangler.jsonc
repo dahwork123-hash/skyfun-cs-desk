@@ -39,7 +39,7 @@
       "assets": {
         "directory": "../docs",
         "binding": "ASSETS",
-        "run_worker_first": ["/api/*", "/line/*", "/public/*"]
+        "run_worker_first": ["/api/*", "/line/*", "/public/*", "/retell/*"]
       },
       "vars": {
         "DEMO_MODE": "1",
