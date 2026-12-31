@@ -1057,17 +1057,13 @@ function matchesCollectionFacets(row) {
 }
 
 async function loadArrears() {
-  if (state.arrears) return state.arrears;
-  const response = await fetch("data/arrears.json");
-  if (!response.ok) throw new Error("催收資料載入失敗");
-  state.arrears = await response.json();
   return state.arrears;
 }
 
 function renderCollection() {
   const box = $("collectionBody");
   if (!state.arrears) {
-    box.innerHTML = `<tr><td colspan="12">催收資料載入中…</td></tr>`;
+    box.innerHTML = `<tr><td colspan="12">催收資料改為登入後由後端提供（建置中）</td></tr>`;
     return;
   }
   renderCollectionFilters();
