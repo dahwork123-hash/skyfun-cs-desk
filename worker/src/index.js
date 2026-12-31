@@ -52,6 +52,16 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/me") {
         return json({ user: me }, 200, request);
       }
+      if (url.pathname === "/api/me/prefs") {
+        if (request.method === "GET") {
+          return json(await desk(env).getUserPrefs(me.username), 200, request);
+        }
+        if (request.method === "PUT") {
+          const body = await readJson(request);
+          return json(await desk(env).setUserPrefs(me.username, body), 200, request);
+        }
+        return json({ error: "找不到這個功能" }, 404, request);
+      }
       if (request.method === "GET" && url.pathname === "/api/blocked-words") {
         return json({ words: await desk(env).blockedWordList() }, 200, request);
       }
