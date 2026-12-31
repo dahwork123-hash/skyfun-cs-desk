@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import worker from "../src/index.js";
-import { NAV_IDS, NAV_ORDER_MAX, normalizeNavOrder } from "../src/prefs.js";
+import { NAV_IDS, NAV_ORDER_MAX, normalizeMessageListCollapsed, normalizeNavOrder, parseStoredPrefs } from "../src/prefs.js";
 
 async function login(username = "admin", password = "test-console-password") {
   const response = await worker.fetch(new Request("https://desk.test/api/login", {
@@ -63,7 +63,7 @@ describe("nav order prefs", () => {
 
     const empty = await prefs(staffA.data.token);
     expect(empty.status).toBe(200);
-    expect(await empty.json()).toMatchObject({ navOrder: [] });
+    expect(await empty.json()).toMatchObject({ navOrder: [], messageListCollapsed: false });
 
     const savedA = await prefs(staffA.data.token, "PUT", {
       navOrder: ["messages", "dashboard", "repairs"],
@@ -139,5 +139,77 @@ describe("nav order validation helpers", () => {
   it("keeps only known unique ids", () => {
     expect(normalizeNavOrder(["messages", "dashboard"])).toEqual(["messages", "dashboard"]);
     expect(() => normalizeNavOrder(["nope"])).toThrow(/未知/);
+  });
+});
+
+describe("message list collapse prefs", () => {
+  it("stores collapse per account without dropping nav order", async () => {
+    const admin = await adminToken();
+    await registerApprove(admin, "demo.list.a", "測試客服甲");
+    await registerApprove(admin, "demo.list.b", "測試客服乙");
+    const staffA = await login("demo.list.a", "password1");
+    const staffB = await login("demo.list.b", "password1");
+    expect(staffA.status).toBe(200);
+    expect(staffB.status).toBe(200);
+
+    const savedNav = await prefs(staffA.data.token, "PUT", {
+      navOrder: ["messages", "dashboard"]
+    });
+    expect(savedNav.status).toBe(200);
+
+    const collapsed = await prefs(staffA.data.token, "PUT", { messageListCollapsed: true });
+    expect(collapsed.status).toBe(200);
+    expect(await collapsed.json()).toMatchObject({
+      navOrder: ["messages", "dashboard"],
+      messageListCollapsed: true
+    });
+
+    const readA = await prefs(staffA.data.token);
+    expect(await readA.json()).toMatchObject({
+      navOrder: ["messages", "dashboard"],
+      messageListCollapsed: true
+    });
+    const readB = await prefs(staffB.data.token);
+    expect(await readB.json()).toMatchObject({
+      navOrder: [],
+      messageListCollapsed: false
+    });
+
+    const navAgain = await prefs(staffA.data.token, "PUT", { navOrder: ["repairs"] });
+    expect(navAgain.status).toBe(200);
+    expect(await navAgain.json()).toMatchObject({
+      navOrder: ["repairs"],
+      messageListCollapsed: true
+    });
+
+    const expanded = await prefs(staffA.data.token, "PUT", { messageListCollapsed: false });
+    expect(expanded.status).toBe(200);
+    expect(await expanded.json()).toMatchObject({
+      navOrder: ["repairs"],
+      messageListCollapsed: false
+    });
+  });
+
+  it("rejects a non-boolean collapse value and empty updates", async () => {
+    const admin = await adminToken();
+    const bad = await prefs(admin, "PUT", { messageListCollapsed: "yes" });
+    expect(bad.status).toBe(400);
+    const empty = await prefs(admin, "PUT", {});
+    expect(empty.status).toBe(400);
+  });
+});
+
+describe("prefs parse helpers", () => {
+  it("reads stored collapse and ignores invalid nav ids", () => {
+    expect(parseStoredPrefs(JSON.stringify({
+      navOrder: ["messages", "nope", "messages"],
+      messageListCollapsed: true
+    }))).toEqual({
+      navOrder: ["messages"],
+      messageListCollapsed: true
+    });
+    expect(parseStoredPrefs("{")).toEqual({ navOrder: [], messageListCollapsed: false });
+    expect(normalizeMessageListCollapsed(false)).toBe(false);
+    expect(() => normalizeMessageListCollapsed(1)).toThrow(/布林/);
   });
 });

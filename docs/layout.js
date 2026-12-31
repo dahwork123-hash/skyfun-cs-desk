@@ -69,6 +69,14 @@
     return Math.min(limit.max, Math.max(limit.min, Math.round(value)));
   }
 
+  function canCollapseMessageList() {
+    return desktopMq.matches;
+  }
+
+  function messageListCollapsed() {
+    return Boolean($("split")?.classList.contains("list-collapsed"));
+  }
+
   function canResize() {
     return resizeMq.matches && !$("messagesPage")?.hidden;
   }
@@ -138,9 +146,10 @@
     if (!split || !canResize()) return sizes;
     const width = split.getBoundingClientRect().width;
     const showDetail = window.innerWidth > 1100 && detailOpen();
-    const handles = showDetail ? 16 : 8;
+    const hideList = messageListCollapsed();
+    const handles = (hideList ? 0 : 8) + (showDetail ? 8 : 0);
     const next = { ...sizes };
-    const used = next.list + (showDetail ? next.detail : 0) + handles + SPLIT_LIMITS.chatMin;
+    const used = (hideList ? 0 : next.list) + (showDetail ? next.detail : 0) + handles + SPLIT_LIMITS.chatMin;
     if (used <= width) return next;
     let overflow = used - width;
     if (showDetail) {
@@ -149,13 +158,15 @@
       next.detail -= takeDetail;
       overflow -= takeDetail;
     }
-    next.list = Math.max(SPLIT_LIMITS.list.min, next.list - overflow);
+    if (!hideList) next.list = Math.max(SPLIT_LIMITS.list.min, next.list - overflow);
     return next;
   }
 
   function restoreSplit() {
     applySplit(fitSizes(currentSizes()));
     document.body.classList.toggle("split-resizable", canResize());
+    const handle = $("splitHandleList");
+    if (handle) handle.hidden = messageListCollapsed();
   }
 
   function applyLegend() {
@@ -277,7 +288,88 @@
     applyThreadPanels();
   }
 
+  function messageListCacheKey() {
+    return `csMessageListCollapsed:${userName()}`;
+  }
+
+  function readMessageListCollapsed() {
+    return localStorage.getItem(messageListCacheKey()) === "1";
+  }
+
+  function writeMessageListCollapsed(collapsed) {
+    localStorage.setItem(messageListCacheKey(), collapsed ? "1" : "0");
+  }
+
+  function applyMessageListCollapsed(collapsed) {
+    const on = Boolean(collapsed) && canCollapseMessageList();
+    $("split")?.classList.toggle("list-collapsed", on);
+    document.body.classList.toggle("message-list-collapsed", on);
+    const collapseBtn = $("messageListCollapse");
+    const expandBtn = $("messageListExpand");
+    if (collapseBtn) {
+      collapseBtn.setAttribute("aria-expanded", on ? "false" : "true");
+      collapseBtn.title = "隱藏對話列表";
+      collapseBtn.setAttribute("aria-label", "隱藏對話列表");
+    }
+    if (expandBtn) {
+      expandBtn.hidden = !on;
+      expandBtn.setAttribute("aria-expanded", on ? "false" : "true");
+      expandBtn.title = "顯示對話列表";
+      expandBtn.setAttribute("aria-label", "顯示對話列表");
+    }
+  }
+
+  async function persistMessageListCollapsed(collapsed) {
+    writeMessageListCollapsed(collapsed);
+    if (typeof api !== "function" || typeof state === "undefined" || !state.token) return;
+    try {
+      await api("/api/me/prefs", {
+        method: "PUT",
+        body: JSON.stringify({ messageListCollapsed: Boolean(collapsed) })
+      });
+    } catch (error) {
+      if (typeof toast === "function") toast(error.message || "對話列表設定儲存失敗");
+    }
+  }
+
+  async function loadMessageListPrefs() {
+    applyMessageListCollapsed(readMessageListCollapsed());
+    restoreSplit();
+    if (typeof api !== "function" || typeof state === "undefined" || !state.token) return;
+    try {
+      const data = await api("/api/me/prefs");
+      if (typeof data.messageListCollapsed === "boolean") {
+        writeMessageListCollapsed(data.messageListCollapsed);
+        applyMessageListCollapsed(data.messageListCollapsed);
+        restoreSplit();
+      }
+    } catch {
+      applyMessageListCollapsed(readMessageListCollapsed());
+      restoreSplit();
+    }
+  }
+
+  function setMessageListCollapsed(collapsed, { persist = false, focus = false } = {}) {
+    const next = Boolean(collapsed);
+    applyMessageListCollapsed(next);
+    restoreSplit();
+    if (persist) persistMessageListCollapsed(next);
+    if (!focus) return;
+    const target = messageListCollapsed() ? $("messageListExpand") : $("messageListCollapse");
+    target?.focus();
+  }
+
+  function bindMessageListCollapse() {
+    $("messageListCollapse")?.addEventListener("click", () => {
+      setMessageListCollapsed(true, { persist: true, focus: true });
+    });
+    $("messageListExpand")?.addEventListener("click", () => {
+      setMessageListCollapsed(false, { persist: true, focus: true });
+    });
+  }
+
   function restoreLayout() {
+    applyMessageListCollapsed(readMessageListCollapsed());
     restoreSplit();
     restoreVertical();
   }
@@ -335,6 +427,7 @@
 
     handle.addEventListener("pointerdown", (event) => {
       if (!canResize() || event.button) return;
+      if (which === "list" && messageListCollapsed()) return;
       if (which === "detail" && !detailOpen()) return;
       event.preventDefault();
       dragging = true;
@@ -348,12 +441,14 @@
     handle.addEventListener("pointercancel", stop);
     handle.addEventListener("dblclick", () => {
       if (!canResize()) return;
+      if (which === "list" && messageListCollapsed()) return;
       if (which === "detail" && !detailOpen()) return;
       saveSplit({ ...SPLIT_DEFAULTS });
       applySplit({ ...SPLIT_DEFAULTS });
     });
     handle.addEventListener("keydown", (event) => {
       if (!canResize()) return;
+      if (which === "list" && messageListCollapsed()) return;
       if (which === "detail" && !detailOpen()) return;
       const step = event.shiftKey ? 32 : 16;
       let delta = 0;
@@ -528,6 +623,7 @@
   }
 
   bindSidebar();
+  bindMessageListCollapse();
   bindHandle($("splitHandleList"), "list", 1);
   bindHandle($("splitHandleDetail"), "detail", -1);
   bindVerticalHandle($("splitHandleComposer"), { axis: "composer", invert: true });
@@ -544,10 +640,23 @@
     restoreSidebar();
     restoreLayout();
   });
+  let loadedPrefsUser = "";
   window.addEventListener("cs-user-changed", () => {
     restoreLayout();
+    const user = userName();
+    if (!user) {
+      loadedPrefsUser = "";
+      return;
+    }
+    if (user === loadedPrefsUser) return;
+    loadedPrefsUser = user;
+    loadMessageListPrefs();
   });
   document.getElementById("nav")?.addEventListener("click", () => {
     requestAnimationFrame(restoreLayout);
   });
+  if (userName() && userName() !== "guest") {
+    loadedPrefsUser = userName();
+    loadMessageListPrefs();
+  }
 })();

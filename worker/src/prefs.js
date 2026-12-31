@@ -37,22 +37,31 @@ export function normalizeNavOrder(value) {
   return navOrder;
 }
 
+export function normalizeMessageListCollapsed(value) {
+  if (typeof value !== "boolean") throw badRequest("對話列表收合狀態必須是布林值");
+  return value;
+}
+
 export function parseStoredPrefs(raw) {
+  const empty = { navOrder: [], messageListCollapsed: false };
   try {
     const data = JSON.parse(raw || "{}");
-    if (!data || typeof data !== "object" || !Array.isArray(data.navOrder)) {
-      return { navOrder: [] };
-    }
+    if (!data || typeof data !== "object") return empty;
     const seen = new Set();
     const navOrder = [];
-    for (const item of data.navOrder) {
-      if (typeof item !== "string" || !NAV_ID_SET.has(item) || seen.has(item)) continue;
-      seen.add(item);
-      navOrder.push(item);
-      if (navOrder.length >= NAV_ORDER_MAX) break;
+    if (Array.isArray(data.navOrder)) {
+      for (const item of data.navOrder) {
+        if (typeof item !== "string" || !NAV_ID_SET.has(item) || seen.has(item)) continue;
+        seen.add(item);
+        navOrder.push(item);
+        if (navOrder.length >= NAV_ORDER_MAX) break;
+      }
     }
-    return { navOrder };
+    return {
+      navOrder,
+      messageListCollapsed: data.messageListCollapsed === true
+    };
   } catch {
-    return { navOrder: [] };
+    return empty;
   }
 }
