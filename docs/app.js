@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "2026-12-31.8";
+const FRONTEND_VERSION = "2026-12-31.9";
 const PRODUCTION_API = "https://skyfun-cs-desk.jeff54317.workers.dev";
 const PRODUCTION_WORKER_HOST = "skyfun-cs-desk.jeff54317.workers.dev";
 
@@ -38,6 +38,7 @@ const state = {
   collectionMonth: "all",
   collectionFacets: { region: new Set(), status: new Set(), office: new Set(), city: new Set(), staff: new Set() },
   arrears: null,
+  arrearsError: "",
   kb: null,
   kbInbox: null,
   kbQuery: "",
@@ -185,6 +186,7 @@ function clearDeskData() {
   state.renewals = [];
   state.renewalSelected = new Set();
   state.arrears = null;
+  state.arrearsError = "";
   state.kb = null;
   state.kbInbox = null;
   state.collectionQuery = "";
@@ -192,6 +194,8 @@ function clearDeskData() {
   ["list", "messages", "detail", "dashboardPage", "usersTable", "complaintsTable", "repairsTable", "notificationsList", "collectionBody", "collectionMetrics", "collectionFilters", "modalBody", "caseBody", "repairModalBody", "renewalsBoard", "renewalModalBody"].forEach((id) => {
     if ($(id)) $(id).innerHTML = "";
   });
+  if ($("collectionFilters")) delete $("collectionFilters").dataset.ready;
+  if ($("collectionStale")) $("collectionStale").hidden = true;
   if ($("draft")) $("draft").value = "";
   if ($("search")) $("search").value = "";
   if ($("topSearch")) $("topSearch").value = "";
@@ -246,6 +250,7 @@ function applyUser(user) {
   if ($("complaintBulkDelete")) $("complaintBulkDelete").hidden = !admin;
   if ($("clearReadNotifications")) $("clearReadNotifications").hidden = !admin;
   if ($("renewalBulkDelete")) $("renewalBulkDelete").hidden = !admin;
+  if ($("collectionAdminActions")) $("collectionAdminActions").hidden = !admin;
   document.body.dataset.deskUser = state.user?.username || "";
   if (state.user) {
     const name = state.user.displayName || state.user.username;
@@ -316,6 +321,14 @@ function parseCountyDataset(node) {
 function selectedCountiesForUser(username) {
   const cell = $("usersTable").querySelector(`[data-counties-user="${CSS.escape(username)}"]`);
   return parseCountyDataset(cell);
+}
+
+function collectionAccessCell(user) {
+  if (user.role === "admin" || user.role === "supervisor") {
+    return `<span class="muted">依角色開放</span>`;
+  }
+  const on = Boolean(user.collectionAccess);
+  return `<label class="collection-access-toggle"><input type="checkbox" data-collection-user="${esc(user.username)}" ${on ? "checked" : ""}> 允許查看</label>`;
 }
 
 function countyCellHtml(user) {
@@ -445,7 +458,7 @@ async function loadUsers() {
       return;
     }
     const specialists = state.roster.specialists || [];
-    box.innerHTML = `<table class="account-table"><thead><tr><th>帳號</th><th>姓名</th><th>角色</th><th>負責專員</th><th>主管縣市</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
+    box.innerHTML = `<table class="account-table"><thead><tr><th>帳號</th><th>姓名</th><th>角色</th><th>負責專員</th><th>主管縣市</th><th>催收權限</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
       <td>${esc(u.username)}</td>
       <td><div class="name-edit">
         <input class="input name-input" data-name-user="${esc(u.username)}" maxlength="30" value="${esc(u.displayName || "")}" aria-label="編輯姓名">
@@ -459,6 +472,7 @@ async function loadUsers() {
         ${specialists.map((item) => `<option value="${esc(item.name)}" ${item.name === (u.specialist || u.resolvedSpecialist) ? "selected" : ""}>${esc(item.name)}</option>`).join("")}
       </select></td>
       <td class="county-cell-td">${countyCellHtml(u)}</td>
+      <td>${collectionAccessCell(u)}</td>
       <td>${esc(USER_STATUS[u.status] || u.status)}</td>
       <td>${esc(formatDeskDateTime(u.createdAt))}</td>
       <td><div class="row-actions">
@@ -1325,6 +1339,20 @@ $("allowlistChips")?.addEventListener("click", async (event) => {
 });
 $("saveToneSettings")?.addEventListener("click", () => saveToneSettings());
 $("usersTable").addEventListener("change", async (event) => {
+  const collectionToggle = event.target.closest("input[data-collection-user]");
+  if (collectionToggle) {
+    try {
+      await api(`/api/users/${encodeURIComponent(collectionToggle.dataset.collectionUser)}/collection`, {
+        method: "POST",
+        body: JSON.stringify({ enabled: collectionToggle.checked })
+      });
+      toast(collectionToggle.checked ? "已開放催收資料" : "已關閉催收資料");
+    } catch (error) {
+      collectionToggle.checked = !collectionToggle.checked;
+      toast(error.message);
+    }
+    return;
+  }
   const roster = event.target.closest("select[data-roster-user]");
   if (roster) {
     try {
@@ -1537,14 +1565,71 @@ function matchesCollectionFacets(row) {
   return ["region", "status", "office", "city", "staff"].every((key) => !facets[key].size || facets[key].has(row[key] || ""));
 }
 
+function arrearsIsStale(asOf) {
+  const text = String(asOf || "").replace(/\//g, "-").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const asOfMs = Date.parse(`${text}T00:00:00Z`);
+  if (!Number.isFinite(asOfMs)) return false;
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return todayUtc - asOfMs > 24 * 60 * 60 * 1000;
+}
+
+function syncCollectionAdminActions() {
+  if ($("collectionAdminActions")) $("collectionAdminActions").hidden = !isAdmin();
+}
+
+function renderCollectionEmpty(message, extraHtml = "") {
+  const box = $("collectionBody");
+  $("collectionMetrics").innerHTML = "";
+  $("collectionFilters").innerHTML = "";
+  delete $("collectionFilters").dataset.ready;
+  $("collectionSummary").textContent = "";
+  $("collectionPager").innerHTML = "";
+  $("collectionCount").textContent = "0 件未完成";
+  box.innerHTML = `<tr><td colspan="12"><div class="accounts-empty">${esc(message)}${extraHtml}</div></td></tr>`;
+}
+
 async function loadArrears() {
-  return state.arrears;
+  state.arrearsError = "";
+  try {
+    const data = await api("/api/arrears");
+    state.arrears = {
+      asOf: data.asOf || "",
+      importedAt: data.importedAt || null,
+      importedBy: data.importedBy || "",
+      source: data.source || "",
+      snapshotRowCount: Number(data.snapshotRowCount ?? data.rowCount ?? (data.lines || []).length) || 0,
+      lines: Array.isArray(data.lines) ? data.lines : []
+    };
+    if ($("collectionFilters")) delete $("collectionFilters").dataset.ready;
+    return state.arrears;
+  } catch (error) {
+    state.arrears = null;
+    state.arrearsError = error.status === 403 ? "你沒有查看催收資料的權限" : (error.message || "無法載入催收資料");
+    throw error;
+  }
 }
 
 function renderCollection() {
   const box = $("collectionBody");
+  syncCollectionAdminActions();
+  if ($("collectionStale")) $("collectionStale").hidden = true;
+  if (state.arrearsError) {
+    renderCollectionEmpty(state.arrearsError);
+    $("collectionSub").textContent = state.arrearsError;
+    return;
+  }
   if (!state.arrears) {
-    box.innerHTML = `<tr><td colspan="12">催收資料改為登入後由後端提供（建置中）</td></tr>`;
+    renderCollectionEmpty("載入催收資料中…");
+    return;
+  }
+  const importedLabel = state.arrears.importedAt ? `・匯入時間 ${formatDeskDateTime(state.arrears.importedAt)}` : "";
+  $("collectionSub").textContent = `星鴻呆帳截至 ${state.arrears.asOf || "—"}。案件、欠款與備註來自催收看板。${importedLabel}`;
+  if ($("collectionStale") && arrearsIsStale(state.arrears.asOf)) $("collectionStale").hidden = false;
+  if (!state.arrears.lines.length && !state.arrears.asOf && !state.arrears.snapshotRowCount) {
+    const importBtn = isAdmin() ? `<div class="collection-empty-actions"><button class="btn primary" type="button" data-open-arrears-import>匯入催收資料</button></div>` : "";
+    renderCollectionEmpty("尚未匯入催收資料", importBtn);
     return;
   }
   renderCollectionFilters();
@@ -1578,9 +1663,8 @@ function renderCollection() {
   const pages = Math.max(1, Math.ceil(visible.length / 12));
   state.collectionPageNo = Math.min(Math.max(1, state.collectionPageNo), pages);
   const slice = visible.slice((state.collectionPageNo - 1) * 12, state.collectionPageNo * 12);
-  $("collectionSummary").textContent = `共 ${visible.length} 筆・星鴻呆帳截至 ${state.arrears.asOf || "—"}`;
+  $("collectionSummary").textContent = `共 ${visible.length} 筆・星鴻呆帳截至 ${state.arrears.asOf || "—"}${state.arrears.importedAt ? `・匯入 ${formatDeskDateTime(state.arrears.importedAt)}` : ""}`;
   $("collectionCount").textContent = `${open.length} 件未完成`;
-  $("collectionSub").textContent = `星鴻呆帳截至 ${state.arrears.asOf || "—"}。案件、欠款與備註來自催收看板。`;
   box.innerHTML = slice.length ? slice.map((row) => {
     const pay = collectionPay(row);
     const stage = collectionStage(row);
@@ -1611,6 +1695,14 @@ function renderCollection() {
   }
 }
 
+function collectionPhoneHtml(row) {
+  if (!row?.phone) return "—";
+  if (row.phoneMasked) {
+    return `<span>${esc(row.phone)}</span> <button class="btn ghost btn-sm" type="button" data-reveal-phone="${esc(row.caseId)}">顯示電話</button>`;
+  }
+  return `<a href="tel:${esc(row.phone)}">${esc(row.phone)}</a>`;
+}
+
 function openCollectionCase(id) {
   const row = state.arrears?.lines.find((item) => item.caseId === id);
   if (!row) return;
@@ -1621,7 +1713,7 @@ function openCollectionCase(id) {
       <dt>繳款狀態</dt><dd><span class="badge ${pay.badge}">${pay.label}</span></dd>
       <dt>催收階段</dt><dd><span class="badge ${stage.badge}">${stage.label}</span></dd>
       <dt>承租人</dt><dd>${esc(row.tenant || "—")}</dd>
-      <dt>電話</dt><dd>${row.phone ? `<a href="tel:${esc(row.phone)}">${esc(row.phone)}</a>` : "—"}</dd>
+      <dt>電話</dt><dd>${collectionPhoneHtml(row)}</dd>
       <dt>地址</dt><dd>${esc(row.address || "—")}</dd>
       <dt>合約期間</dt><dd>${esc(row.leaseStart || "—")} – ${esc(row.leaseEnd || "—")}</dd>
       <dt>應收／實收</dt><dd>${money(row.receivable || row.rent)}／${money(row.paid)}</dd>
@@ -1668,7 +1760,7 @@ $("nav").addEventListener("click", (event) => {
   $("renewalsPage").hidden = !renewals;
   $("otherPage").hidden = messages || accounts || complaints || repairs || notifications || dashboard || collection || knowledge || renewals;
   if (dashboard) renderDashboard();
-  if (collection) loadArrears().then(renderCollection).catch((error) => { $("collectionBody").innerHTML = `<tr><td colspan="12">${esc(error.message)}</td></tr>`; });
+  if (collection) loadArrears().then(renderCollection).catch(() => { renderCollection(); });
   if (knowledge) openKnowledgePage();
   if (accounts) {
     loadUsers();
@@ -2300,12 +2392,113 @@ $("collectionPager").addEventListener("click", (event) => {
   renderCollection();
 });
 $("collectionBody").addEventListener("click", (event) => {
+  const importBtn = event.target.closest("[data-open-arrears-import]");
+  if (importBtn) {
+    $("arrearsImportFile")?.click();
+    return;
+  }
   const row = event.target.closest("[data-case]");
   if (row) openCollectionCase(row.dataset.case);
 });
 $("caseClose").addEventListener("click", () => closeDialog("caseModal"));
-$("caseModal").addEventListener("click", (event) => {
-  if (event.target.id === "caseModal") closeDialog("caseModal");
+$("caseModal").addEventListener("click", async (event) => {
+  if (event.target.id === "caseModal") {
+    closeDialog("caseModal");
+    return;
+  }
+  const reveal = event.target.closest("[data-reveal-phone]");
+  if (!reveal) return;
+  reveal.disabled = true;
+  try {
+    const data = await api(`/api/arrears/${encodeURIComponent(reveal.dataset.revealPhone)}/reveal`, { method: "POST", body: "{}" });
+    const row = state.arrears?.lines.find((item) => item.caseId === reveal.dataset.revealPhone);
+    if (row) {
+      row.phone = data.phone || "";
+      row.phoneMasked = false;
+    }
+    openCollectionCase(reveal.dataset.revealPhone);
+  } catch (error) {
+    reveal.disabled = false;
+    toast(error.message);
+  }
+});
+
+function previewArrearsFile(name, text) {
+  const trimmed = String(text || "").replace(/^\uFEFF/, "").trim();
+  if (!trimmed) throw new Error("檔案是空的");
+  if (/\.json$/i.test(name) || trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    const data = JSON.parse(trimmed);
+    const lines = Array.isArray(data) ? data : (data.lines || data.rows || []);
+    if (!Array.isArray(lines) || !lines.length) throw new Error("JSON 沒有案件資料");
+    return { kind: "json", payload: Array.isArray(data) ? { lines: data } : data, rowCount: lines.length, asOf: data.asOf || "" };
+  }
+  const rows = trimmed.split(/\r\n|\n|\r/).filter((line) => line.trim());
+  const rowCount = Math.max(0, rows.length - 1);
+  if (!rowCount) throw new Error("CSV 沒有案件資料");
+  return { kind: "csv", payload: { csv: text }, rowCount, asOf: "" };
+}
+
+function openArrearsImportPreview(preview) {
+  const today = new Date();
+  const asOf = preview.asOf || `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  $("arrearsImportBody").innerHTML = `<form id="arrearsImportForm">
+    <p>即將匯入 <b>${preview.rowCount}</b> 筆催收案件，並取代目前後端快照。</p>
+    <label class="field">資料截至日期
+      <input class="input" name="asOf" type="date" value="${esc(asOf)}" required>
+    </label>
+    <p class="muted">電話匯入後預設遮罩顯示。請只上傳示範或已授權的內部檔案。</p>
+    <div class="detail-actions">
+      <button class="btn ghost" type="button" id="arrearsImportCancel">取消</button>
+      <button class="btn primary" type="submit">確認匯入</button>
+    </div>
+  </form>`;
+  $("arrearsImportForm").dataset.kind = preview.kind;
+  $("arrearsImportForm")._payload = preview.payload;
+  openDialog("arrearsImportModal");
+}
+
+$("openArrearsImport")?.addEventListener("click", () => $("arrearsImportFile")?.click());
+$("arrearsImportFile")?.addEventListener("change", async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    const text = await file.text();
+    openArrearsImportPreview(previewArrearsFile(file.name, text));
+  } catch (error) {
+    toast(error.message || "無法讀取檔案");
+  }
+});
+$("arrearsImportClose")?.addEventListener("click", () => closeDialog("arrearsImportModal"));
+$("arrearsImportModal")?.addEventListener("click", (event) => {
+  if (event.target.id === "arrearsImportModal" || event.target.id === "arrearsImportCancel") closeDialog("arrearsImportModal");
+});
+$("arrearsImportBody")?.addEventListener("submit", async (event) => {
+  const form = event.target.closest("#arrearsImportForm");
+  if (!form) return;
+  event.preventDefault();
+  const payload = { ...(form._payload || {}), asOf: form.asOf.value };
+  try {
+    const result = await api("/api/arrears/import", { method: "POST", body: JSON.stringify(payload) });
+    closeDialog("arrearsImportModal");
+    toast(`已匯入 ${result.rowCount || 0} 筆催收資料`);
+    await loadArrears();
+    renderCollection();
+  } catch (error) {
+    toast(error.message);
+  }
+});
+$("deleteArrears")?.addEventListener("click", async () => {
+  if (!isAdmin()) return;
+  if (!confirm("確定要刪除全部催收資料嗎？此動作無法復原。")) return;
+  try {
+    await api("/api/arrears/delete", { method: "POST", body: "{}" });
+    toast("催收資料已刪除");
+    await loadArrears();
+    renderCollection();
+  } catch (error) {
+    toast(error.message);
+  }
 });
 
 $("dashboardPage").addEventListener("change", (event) => {

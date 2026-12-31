@@ -141,12 +141,20 @@
               <h2>催收進度</h2>
               <div class="sub" id="collectionSub">僅顯示尚有欠款的承租案件，追蹤通知、聯繫與實收狀況</div>
             </div>
-            <select class="dashboard-month-select" id="collectionMonth" aria-label="應收月份"></select>
+            <div class="collection-header-actions">
+              <select class="dashboard-month-select" id="collectionMonth" aria-label="應收月份"></select>
+              <div class="collection-admin-actions" id="collectionAdminActions" hidden>
+                <button class="btn primary" id="openArrearsImport" type="button">匯入催收資料</button>
+                <button class="btn ghost btn-delete-record" id="deleteArrears" type="button">刪除催收資料</button>
+              </div>
+            </div>
           </div>
+          <div class="scope-banner collection-stale" id="collectionStale" hidden>催收資料已超過一天未更新，請重新匯入。</div>
           <div class="scope-banner">
             <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
             <span class="badge b-orange" id="collectionCount">載入中</span>
           </div>
+          <input id="arrearsImportFile" type="file" accept=".csv,.json,text/csv,application/json" hidden>
           <div class="collection-filters" id="collectionFilters"></div>
           <div class="collection-metrics" id="collectionMetrics"></div>
           <div class="card collection-sheet">
@@ -175,7 +183,7 @@
                     <th>備註</th>
                   </tr>
                 </thead>
-                <tbody id="collectionBody"><tr><td colspan="12">催收資料改為登入後由後端提供（建置中）</td></tr></tbody>
+                <tbody id="collectionBody"><tr><td colspan="12">載入催收資料中…</td></tr></tbody>
               </table>
             </div>
             <div class="collection-pager" id="collectionPager"></div>
@@ -514,6 +522,15 @@
     </main>
   </div>
 
+  <div class="modal" id="arrearsImportModal" aria-labelledby="arrearsImportTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="arrearsImportTitle">匯入催收資料</h3>
+        <button type="button" class="btn ghost" id="arrearsImportClose">關閉</button>
+      </div>
+      <div class="modal-body" id="arrearsImportBody"></div>
+    </div>
+  </div>
   <div class="modal" id="caseModal" aria-labelledby="caseTitle">
     <div class="modal-card">
       <div class="modal-head">

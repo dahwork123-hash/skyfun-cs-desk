@@ -28,6 +28,9 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/renewals/sync") {
         return await renewalSync(request, env);
       }
+      if (request.method === "POST" && url.pathname === "/api/arrears/sync") {
+        return await arrearsSync(request, env);
+      }
       if (request.method === "GET" && url.pathname === "/api/health") {
         const health = await desk(env).health();
         return json({ ...health, webhookUrl: `${url.origin}/line/webhook` }, 200, request);
@@ -135,7 +138,7 @@ export default {
         if (request.method === "GET" && url.pathname === "/api/users") {
           return json({ users: await desk(env).listUsers() }, 200, request);
         }
-        const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(approve|disable|delete|roster|name|role))?$/);
+        const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(approve|disable|delete|roster|name|role|collection))?$/);
         if (userMatch && request.method === "POST") {
           const username = decodeURIComponent(userMatch[1]);
           const action = userMatch[2] || (await readJson(request)).action;
@@ -154,6 +157,10 @@ export default {
             const body = await readJson(request);
             return json(await desk(env).setUserRole(username, body.role, body.supervisorCounties ?? body.counties ?? []), 200, request);
           }
+          if (action === "collection") {
+            const body = await readJson(request);
+            return json(await desk(env).setUserCollection(username, body.enabled ?? body.collectionAccess ?? body.collection), 200, request);
+          }
           return json({ error: "不支援的帳號操作" }, 400, request);
         }
         return json({ error: "找不到這個功能" }, 404, request);
@@ -161,6 +168,10 @@ export default {
 
       if (url.pathname === "/api/renewals" || url.pathname.startsWith("/api/renewals/")) {
         return await renewalApi(request, env, url, me);
+      }
+
+      if (url.pathname === "/api/arrears" || url.pathname.startsWith("/api/arrears/")) {
+        return await arrearsApi(request, env, url, me);
       }
 
       if (request.method === "GET" && url.pathname === "/api/repairs") {
@@ -375,6 +386,40 @@ async function renewalSync(request, env) {
     ? { csv: await request.text() }
     : await readJson(request);
   return json(await desk(env).syncRenewals(payload), 200, request);
+}
+
+async function arrearsSync(request, env) {
+  if (!env.GROK_CALLBACK_SECRET) return json({ error: "尚未設定 Grok callback secret" }, 503, request);
+  const token = bearer(request);
+  if (!token || !safeEqual(token, env.GROK_CALLBACK_SECRET)) return json({ error: "催收資料同步驗證失敗" }, 401, request);
+  const payload = await readJson(request);
+  return json(await desk(env).syncArrears(payload), 200, request);
+}
+
+async function arrearsApi(request, env, url, me) {
+  if (request.method === "GET" && url.pathname === "/api/arrears") {
+    return json(await desk(env).listArrears(me), 200, request);
+  }
+  if (request.method === "POST" && url.pathname === "/api/arrears/import") {
+    if (me.role !== "admin") return json({ error: "只有管理員可以匯入催收資料" }, 403, request);
+    const contentType = request.headers.get("Content-Type") || "";
+    let payload;
+    if (contentType.includes("text/csv") || contentType.includes("text/plain")) {
+      payload = { csv: await request.text(), asOf: url.searchParams.get("asOf") || "" };
+    } else {
+      payload = await readJson(request);
+    }
+    return json(await desk(env).importArrears(payload, me), 200, request);
+  }
+  if (request.method === "POST" && (url.pathname === "/api/arrears/delete" || url.pathname === "/api/arrears/delete-all")) {
+    if (me.role !== "admin") return json({ error: "只有管理員可以刪除催收資料" }, 403, request);
+    return json(await desk(env).deleteArrearsSnapshot(me), 200, request);
+  }
+  const revealMatch = url.pathname.match(/^\/api\/arrears\/([^/]+)\/reveal$/);
+  if (revealMatch && request.method === "POST") {
+    return json(await desk(env).revealArrearsPhone(decodeURIComponent(revealMatch[1]), me), 200, request);
+  }
+  return json({ error: "找不到這個功能" }, 404, request);
 }
 
 async function retellWebhook(request, env) {

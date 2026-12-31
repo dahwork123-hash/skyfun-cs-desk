@@ -69,6 +69,16 @@ import {
   renewalIdFromCall,
   webhookFailureReason
 } from "./renewals.js";
+import {
+  ARREARS_FORBIDDEN,
+  ARREARS_SOURCE_ADMIN,
+  ARREARS_SOURCE_RPA,
+  arrearsRowAllowed,
+  canViewArrears,
+  parseArrearsPayload,
+  publicArrearsRow,
+  todayAsOf
+} from "./arrears.js";
 
 const HANDOFF = /轉人工|找客服|真人客服|客服人員|我要客訴|我要投訴/;
 const REGIONS = ["未分區", "北區", "中區", "南區"];
@@ -285,6 +295,7 @@ export class Desk extends DurableObject {
       this.migrateAllowlist();
       this.migrateToneSettings();
       this.migrateRenewals();
+      this.migrateArrears();
       this.migrateNotificationFlags();
       await this.scheduleAlarm();
     });
@@ -416,7 +427,7 @@ export class Desk extends DurableObject {
 
   listUsers() {
     return rows(this.ctx.storage.sql.exec(
-      "SELECT username, display_name, status, role, supervisor_counties, created_at, updated_at FROM users ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, created_at DESC"
+      "SELECT username, display_name, status, role, supervisor_counties, collection_access, created_at, updated_at FROM users ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, created_at DESC"
     )).map((u) => {
       const role = normalizeAccountRole(u.role);
       const supervisorCounties = parseCountyList(u.supervisor_counties);
@@ -432,6 +443,7 @@ export class Desk extends DurableObject {
         status: u.status,
         role,
         supervisorCounties,
+        collectionAccess: Boolean(u.collection_access),
         specialist: routing.assignedSpecialist || "",
         resolvedSpecialist: routing.specialist || "",
         counties: routing.counties,
@@ -763,11 +775,11 @@ export class Desk extends DurableObject {
       return null;
     }
     if (row.username === "admin") {
-      const admin = { username: "admin", role: "admin", displayName: "管理員", supervisorCounties: [] };
+      const admin = { username: "admin", role: "admin", displayName: "管理員", supervisorCounties: [], collectionAccess: true };
       return { ...admin, routing: this.routingFor(admin), canReassign: true };
     }
     const user = rows(this.ctx.storage.sql.exec(
-      "SELECT display_name, status, role, supervisor_counties FROM users WHERE username = ?",
+      "SELECT display_name, status, role, supervisor_counties, collection_access FROM users WHERE username = ?",
       row.username
     ))[0];
     if (!user || user.status !== "approved") {
@@ -778,7 +790,8 @@ export class Desk extends DurableObject {
       username: row.username,
       role: normalizeAccountRole(user.role),
       displayName: user.display_name || row.username,
-      supervisorCounties: parseCountyList(user.supervisor_counties)
+      supervisorCounties: parseCountyList(user.supervisor_counties),
+      collectionAccess: Boolean(user.collection_access)
     };
     return {
       ...sessionUser,
@@ -796,8 +809,24 @@ export class Desk extends DurableObject {
     const userCols = this.ctx.storage.sql.exec("PRAGMA table_info(users)").toArray().map((c) => c.name);
     if (!userCols.includes("role")) this.ctx.storage.sql.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'staff'");
     if (!userCols.includes("supervisor_counties")) this.ctx.storage.sql.exec("ALTER TABLE users ADD COLUMN supervisor_counties TEXT NOT NULL DEFAULT '[]'");
+    if (!userCols.includes("collection_access")) this.ctx.storage.sql.exec("ALTER TABLE users ADD COLUMN collection_access INTEGER NOT NULL DEFAULT 0");
     this.ctx.storage.sql.exec("UPDATE users SET role = 'staff' WHERE role IS NULL OR role = '' OR role = 'user'");
     this.ctx.storage.sql.exec("UPDATE users SET supervisor_counties = '[]' WHERE supervisor_counties IS NULL OR supervisor_counties = ''");
+    this.ctx.storage.sql.exec("UPDATE users SET collection_access = 0 WHERE collection_access IS NULL");
+  }
+
+  setUserCollection(username, enabled) {
+    const name = String(username || "").trim();
+    const user = rows(this.ctx.storage.sql.exec("SELECT username, role FROM users WHERE username = ?", name))[0];
+    if (!user) throw Object.assign(new Error("找不到這個帳號"), { status: 404 });
+    const on = enabled === true || enabled === 1 || enabled === "1" || enabled === "true";
+    this.ctx.storage.sql.exec(
+      "UPDATE users SET collection_access = ?, updated_at = ? WHERE username = ?",
+      on ? 1 : 0,
+      Date.now(),
+      name
+    );
+    return { ok: true, username: name, collectionAccess: on };
   }
 
   migrateNormalThreads() {
@@ -3452,6 +3481,157 @@ export class Desk extends DurableObject {
       id: thread.id,
       deleted: { messages: Number(messages?.n) || 0, complaints: Number(complaints?.n) || 0 }
     };
+  }
+
+  migrateArrears() {
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS arrears_rows (
+      case_id TEXT PRIMARY KEY,
+      county TEXT NOT NULL DEFAULT '',
+      payload TEXT NOT NULL
+    )`);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS arrears_meta (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      as_of TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT '',
+      imported_at INTEGER,
+      imported_by TEXT NOT NULL DEFAULT '',
+      row_count INTEGER NOT NULL DEFAULT 0
+    )`);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS arrears_audit (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      case_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      at INTEGER NOT NULL
+    )`);
+    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS arrears_audit_case ON arrears_audit(case_id, at)");
+  }
+
+  arrearsMeta() {
+    this.migrateArrears();
+    return rows(this.ctx.storage.sql.exec("SELECT * FROM arrears_meta WHERE id = 1"))[0] || {
+      as_of: "",
+      source: "",
+      imported_at: null,
+      imported_by: "",
+      row_count: 0
+    };
+  }
+
+  arrearsStoredRows() {
+    this.migrateArrears();
+    return rows(this.ctx.storage.sql.exec("SELECT case_id, county, payload FROM arrears_rows")).map((row) => {
+      let payload = {};
+      try { payload = JSON.parse(row.payload || "{}"); } catch { payload = {}; }
+      return { ...payload, caseId: payload.caseId || row.case_id, county: payload.county || row.county || "" };
+    });
+  }
+
+  assertArrearsAccess(user) {
+    if (!canViewArrears(user)) {
+      throw Object.assign(new Error(ARREARS_FORBIDDEN), { status: 403 });
+    }
+  }
+
+  listArrears(user) {
+    this.assertArrearsAccess(user);
+    const meta = this.arrearsMeta();
+    const lines = this.arrearsStoredRows()
+      .filter((row) => arrearsRowAllowed(row, user))
+      .map((row) => publicArrearsRow(row));
+    return {
+      asOf: meta.as_of || "",
+      source: meta.source || "",
+      importedAt: meta.imported_at || null,
+      importedBy: meta.imported_by || "",
+      rowCount: lines.length,
+      snapshotRowCount: Number(meta.row_count) || 0,
+      lines
+    };
+  }
+
+  replaceArrearsSnapshot(payload, { source, importedBy, asOf } = {}) {
+    const parsed = parseArrearsPayload(payload);
+    const snapshotAsOf = parsed.asOf || asOf || todayAsOf();
+    const importedAt = Date.now();
+    this.migrateArrears();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM arrears_rows");
+      for (const row of parsed.lines) {
+        this.ctx.storage.sql.exec(
+          "INSERT INTO arrears_rows (case_id, county, payload) VALUES (?, ?, ?)",
+          row.caseId,
+          row.county || "",
+          JSON.stringify(row)
+        );
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO arrears_meta (id, as_of, source, imported_at, imported_by, row_count)
+         VALUES (1, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           as_of = excluded.as_of,
+           source = excluded.source,
+           imported_at = excluded.imported_at,
+           imported_by = excluded.imported_by,
+           row_count = excluded.row_count`,
+        snapshotAsOf,
+        source || ARREARS_SOURCE_ADMIN,
+        importedAt,
+        importedBy || "",
+        parsed.lines.length
+      );
+    });
+    return {
+      ok: true,
+      asOf: snapshotAsOf,
+      source: source || ARREARS_SOURCE_ADMIN,
+      importedAt,
+      importedBy: importedBy || "",
+      rowCount: parsed.lines.length
+    };
+  }
+
+  importArrears(payload, user) {
+    if (user?.role !== "admin") throw Object.assign(new Error("只有管理員可以匯入催收資料"), { status: 403 });
+    return this.replaceArrearsSnapshot(payload, {
+      source: ARREARS_SOURCE_ADMIN,
+      importedBy: user.username || "admin"
+    });
+  }
+
+  syncArrears(payload) {
+    return this.replaceArrearsSnapshot(payload, {
+      source: ARREARS_SOURCE_RPA,
+      importedBy: "sync"
+    });
+  }
+
+  revealArrearsPhone(caseId, user) {
+    this.assertArrearsAccess(user);
+    const id = String(caseId || "").trim();
+    const row = this.arrearsStoredRows().find((item) => item.caseId === id);
+    if (!row || !arrearsRowAllowed(row, user)) {
+      throw Object.assign(new Error("找不到這個催收案件"), { status: 404 });
+    }
+    this.ctx.storage.sql.exec(
+      "INSERT INTO arrears_audit (id, username, case_id, action, at) VALUES (?, ?, ?, ?, ?)",
+      crypto.randomUUID(),
+      user.username || "",
+      id,
+      "reveal_phone",
+      Date.now()
+    );
+    return { ok: true, caseId: id, phone: row.phone || "" };
+  }
+
+  deleteArrearsSnapshot(user) {
+    if (user?.role !== "admin") throw Object.assign(new Error("只有管理員可以刪除催收資料"), { status: 403 });
+    this.migrateArrears();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM arrears_rows");
+      this.ctx.storage.sql.exec("DELETE FROM arrears_meta");
+    });
+    return { ok: true, deleted: true };
   }
 }
 
