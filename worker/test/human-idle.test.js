@@ -80,17 +80,18 @@ describe("human idle hand-back", () => {
     expect(after.messages.some((message) => message.text === IDLE_NOTE)).toBe(true);
   });
 
-  it("does not reset the idle clock when the customer sends more messages", async () => {
+  it("resets the idle clock when the customer sends more messages", async () => {
     const stub = desk("idle-customer");
     const userId = "Ucustomer";
     await ingest(stub, userId, "轉人工", "e1");
     const first = await threadRow(stub, userId);
     expect(first.human_deadline).toBeGreaterThan(Date.now());
 
+    await new Promise((resolve) => setTimeout(resolve, 20));
     await ingest(stub, userId, "還在嗎？我想補充一下", "e2");
     const second = await threadRow(stub, userId);
     expect(second.status).toBe("human");
-    expect(second.human_deadline).toBe(first.human_deadline);
+    expect(second.human_deadline).toBeGreaterThan(first.human_deadline);
   });
 
   it("resets the idle clock when staff replies", async () => {
@@ -138,7 +139,8 @@ describe("human idle hand-back", () => {
     await expireHumanIdle(stub, userId);
 
     const after = await stub.getThread(userId);
-    expect(after.thread.status).toBe("ai");
+    expect(after.thread.status).toBe("human");
+    expect(after.thread.sensitive).toBe(true);
     expect(after.complaints).toHaveLength(1);
     expect(after.complaints[0].level).toBe("B");
     expect(after.complaints[0].status).toBe(before.complaints[0].status);

@@ -15,6 +15,13 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/grok/reply") {
         return await grokCallback(request, env);
       }
+      if (request.method === "GET" && url.pathname === "/api/health") {
+        const health = await desk(env).health();
+        return json({ ...health, webhookUrl: `${url.origin}/line/webhook` }, 200, request);
+      }
+      if (url.pathname === "/api/admin/backup-bookmark" || url.pathname === "/api/admin/restore") {
+        return await adminBackupApi(request, env, url);
+      }
       const publicMedia = url.pathname.match(/^\/public\/media\/([^/]+)(?:\/([^/]*))?$/);
       if (publicMedia && (request.method === "GET" || request.method === "HEAD")) {
         return await servePublicMedia(request, env, decodeURIComponent(publicMedia[1]));
@@ -162,9 +169,6 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/roster") {
         return json(await desk(env).rosterInfo(me), 200, request);
       }
-      if (request.method === "GET" && url.pathname === "/api/health") {
-        return json({ ...await desk(env).flags(), webhookUrl: `${url.origin}/line/webhook` }, 200, request);
-      }
       if (request.method === "POST" && url.pathname === "/api/demo/seed") {
         return json(await desk(env).seedDemo(), 200, request);
       }
@@ -204,6 +208,7 @@ export default {
         if (request.method === "POST" && action === "takeover") return json(await desk(env).takeover(id, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "release") return json(await desk(env).release(id), 200, request);
         if (request.method === "POST" && action === "normal") return json(await desk(env).markNormal(id), 200, request);
+        if (request.method === "POST" && action === "sensitive") return json(await desk(env).setThreadSensitive(id, body), 200, request);
         if (request.method === "POST" && action === "meta") return json(await desk(env).updateMeta(id, body), 200, request);
         if (request.method === "POST" && action === "county") return json(await desk(env).setThreadCounty(id, body), 200, request);
         if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee)), 200, request);
@@ -280,7 +285,9 @@ async function wakeGrok(env, wake, origin) {
       handoff: Boolean(data.handoff),
       reason: data.reason || "",
       complaint: data.complaint,
-      followup: wake.body.mode === "followup" ? true : data.followup
+      followup: wake.body.mode === "followup" ? true : data.followup,
+      sensitive: data.sensitive,
+      category: data.category || ""
     });
   } catch {
     // An empty acknowledgement means Grok Bot will call the callback later.
@@ -299,7 +306,9 @@ async function grokCallback(request, env) {
     handoff: Boolean(body.handoff),
     reason: body.reason || "",
     complaint: body.complaint,
-    followup: body.followup
+    followup: body.followup,
+    sensitive: body.sensitive,
+    category: body.category || ""
   });
   if (body.repair !== undefined) {
     try {
@@ -318,6 +327,22 @@ async function grokCallback(request, env) {
     }
   }
   return json(result, 200, request);
+}
+
+async function adminBackupApi(request, env, url) {
+  if (!env.GROK_CALLBACK_SECRET) return json({ error: "尚未設定 Grok callback secret" }, 503, request);
+  const token = bearer(request);
+  if (!token || !safeEqual(token, env.GROK_CALLBACK_SECRET)) return json({ error: "管理端驗證失敗" }, 401, request);
+  if (request.method === "GET" && url.pathname === "/api/admin/backup-bookmark") {
+    return json(await desk(env).currentBookmark(), 200, request);
+  }
+  if (request.method === "POST" && url.pathname === "/api/admin/restore") {
+    const body = await readJson(request);
+    const bookmark = body.bookmark ?? body.restoreBookmark ?? "";
+    if (!String(bookmark).trim()) return json({ error: "請提供要還原的 bookmark" }, 400, request);
+    return json(await desk(env).restoreBookmark(bookmark), 200, request);
+  }
+  return json({ error: "找不到這個功能" }, 404, request);
 }
 
 function callbackAuth(request, env) {
