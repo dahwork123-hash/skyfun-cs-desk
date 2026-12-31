@@ -35,6 +35,7 @@
           }
         ]
       },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }],
       "assets": {
         "directory": "../docs",
         "binding": "ASSETS",
