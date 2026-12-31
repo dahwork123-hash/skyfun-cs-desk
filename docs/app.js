@@ -125,11 +125,77 @@ function syncMessagesLayout() {
 }
 
 function showLogin(message = "") {
+  if (typeof clearDeskData === "function") clearDeskData();
   $("login").hidden = false;
   $("app").hidden = true;
   $("loginError").hidden = !message;
   $("loginError").textContent = message;
   syncMessagesLayout();
+}
+
+function userRoleLabel(user) {
+  return user?.role === "admin" ? "管理員" : "客服";
+}
+
+function syncUserChip() {
+  const name = state.user ? (state.user.displayName || state.user.username || agentName()) : (agentName() || "客服");
+  const role = userRoleLabel(state.user);
+  if ($("userChipName")) $("userChipName").textContent = name;
+  if ($("userMenuName")) $("userMenuName").textContent = name;
+  if ($("userMenuRole")) $("userMenuRole").textContent = role;
+  if ($("userChip")) $("userChip").setAttribute("aria-label", `${name}，${role}，開啟帳號選單`);
+}
+
+function revokeCachedImages() {
+  for (const url of imageUrls.values()) URL.revokeObjectURL(url);
+  imageUrls.clear();
+}
+
+function clearDeskData() {
+  revokeCachedImages();
+  if (typeof clearAttachment === "function") clearAttachment();
+  state.threads = [];
+  state.counts = { human: 0, ai: 0 };
+  state.unread = {};
+  state.flags = {};
+  state.webhookUrl = "";
+  state.selectedId = "";
+  state.detail = null;
+  state.query = "";
+  state.notifications = [];
+  state.notificationUnread = 0;
+  state.repairs = [];
+  state.repairCounts = {};
+  state.arrears = null;
+  state.kb = null;
+  state.kbInbox = null;
+  state.collectionQuery = "";
+  if (typeof listSignature !== "undefined") listSignature = "";
+  ["list", "messages", "detail", "dashboardPage", "usersTable", "complaintsTable", "repairsTable", "notificationsList", "collectionBody", "collectionMetrics", "collectionFilters", "modalBody", "caseBody", "repairModalBody"].forEach((id) => {
+    if ($(id)) $(id).innerHTML = "";
+  });
+  if ($("draft")) $("draft").value = "";
+  if ($("search")) $("search").value = "";
+  if ($("topSearch")) $("topSearch").value = "";
+  if ($("chatTitle")) $("chatTitle").textContent = "尚未選擇對話";
+  if ($("chatMeta")) $("chatMeta").textContent = "請先從左側選擇聊天";
+  if ($("split")) $("split").classList.remove("chat-open");
+  if (typeof renderNotificationBadge === "function") renderNotificationBadge();
+  if (typeof renderCounts === "function") renderCounts();
+}
+
+function logoutDesk() {
+  api("/api/logout", { method: "POST", body: "{}" }).catch(() => {});
+  state.token = "";
+  localStorage.removeItem("csToken");
+  state.user = null;
+  state.viewReady = false;
+  document.body.dataset.deskUser = "";
+  if (typeof window.closeUserMenu === "function") window.closeUserMenu();
+  closeDialog("settings");
+  clearDeskData();
+  showAuthTab("login");
+  showLogin();
 }
 
 function showApp() {
@@ -159,12 +225,15 @@ function applyUser(user) {
   state.user = user || null;
   const admin = state.user?.role === "admin";
   document.querySelectorAll('[data-page="accounts"]').forEach((item) => { item.hidden = !admin; });
+  document.body.dataset.deskUser = state.user?.username || "";
   if (state.user) {
     const name = state.user.displayName || state.user.username;
     $("agentName").value = name;
     const avatar = $("avatar");
     if (avatar) avatar.textContent = name.slice(0, 1) || "客";
   }
+  syncUserChip();
+  window.dispatchEvent(new Event("cs-user-changed"));
   if (!admin && !$("accountsPage").hidden) $("nav").querySelector('[data-page="messages"]').click();
 }
 
@@ -1649,15 +1718,10 @@ $("settings").addEventListener("click", (event) => {
     return;
   }
   if (event.target.id !== "logout") return;
-  api("/api/logout", { method: "POST", body: "{}" }).catch(() => {});
-  state.token = "";
-  localStorage.removeItem("csToken");
-  state.user = null;
-  state.viewReady = false;
-  showAuthTab("login");
-  closeDialog("settings");
-  showLogin();
+  logoutDesk();
 });
+
+$("userMenuLogout")?.addEventListener("click", () => logoutDesk());
 
 $("collectionFilters").addEventListener("click", (event) => {
   const clear = event.target.closest("[data-clear]");
@@ -1723,8 +1787,12 @@ $("shellToggle").addEventListener("click", () => {
 });
 $("navBackdrop").addEventListener("click", closeMobileNav);
 
-$("agentName").addEventListener("change", () => localStorage.setItem("csAgent", agentName()));
+$("agentName").addEventListener("change", () => {
+  localStorage.setItem("csAgent", agentName());
+  syncUserChip();
+});
 $("agentName").value = localStorage.getItem("csAgent") || "客服";
+syncUserChip();
 
 setInterval(() => { if (state.token) refresh().catch(() => {}); }, 3000);
   setInterval(() => { if (state.token && complaintsVisible()) loadComplaints(); }, 15000);
