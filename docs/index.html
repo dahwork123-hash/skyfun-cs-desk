@@ -174,7 +174,7 @@
                     <th>備註</th>
                   </tr>
                 </thead>
-                <tbody id="collectionBody"></tbody>
+                <tbody id="collectionBody"><tr><td colspan="12">催收資料改為登入後由後端提供（建置中）</td></tr></tbody>
               </table>
             </div>
             <div class="collection-pager" id="collectionPager"></div>
@@ -184,7 +184,7 @@
           <div class="page-header">
             <div>
               <h2 id="page-title">訊息中心</h2>
-              <div class="sub" id="subtitle">房東、房客與新客戶的公司件轉人工對話；所有客服皆可看到，並依區域分流回應</div>
+              <div class="sub" id="subtitle">房東、房客與新客戶的公司件轉人工對話；依角色與負責區域分流回應</div>
             </div>
             <div class="message-legend">
               <span><i class="legend-dot dot-human"></i>轉人工中</span>
@@ -195,6 +195,7 @@
             <span>目前資料範圍：<strong class="scope-name">公司件</strong></span>
             <span class="badge b-gray" id="liveBadge">等待連線</span>
           </div>
+          <div class="scope-hint" id="scopeHint" hidden></div>
           <div class="routing-rule" aria-label="等待規則">
             <span class="rule-chip"><i class="rule-swatch swatch-normal"></i>0–2 分鐘：等待接案</span>
             <span class="rule-chip"><i class="rule-swatch swatch-yellow"></i>3 分鐘：再次提醒</span>
@@ -249,6 +250,8 @@
                   <textarea id="draft" rows="2" placeholder="尚未選擇對話" aria-label="回覆內容" disabled></textarea>
                   <button class="btn primary" id="send" type="submit" disabled>送出</button>
                 </div>
+                <p class="blocked-hint" id="blockedHint" hidden></p>
+                <div class="blocked-preview" id="blockedPreview" hidden></div>
               </form>
               <div class="composer-hint">Enter 送出，Shift+Enter 換行。可附加圖片、影片或檔案，也可拖曳或貼上。</div>
             </section>
@@ -261,7 +264,7 @@
           <div class="page-header">
             <div>
               <h2>角色與帳號管理</h2>
-              <div class="sub">核准新註冊的帳號，修改姓名，或停用、刪除帳號。只有管理員看得到這一頁。</div>
+              <div class="sub">核准新註冊的帳號，設定區域客服、區域主管或管理員，並指定主管縣市。只有管理員看得到這一頁。</div>
             </div>
             <button class="btn ghost" id="reloadUsers" type="button">重新整理</button>
           </div>
@@ -270,6 +273,19 @@
             <span class="badge b-gray">管理員</span>
           </div>
           <div class="card account-table-wrap" id="usersTable"></div>
+          <section class="card blocked-words-card" id="blockedWordsCard" aria-labelledby="blockedWordsTitle">
+            <div class="section-title">
+              <h3 id="blockedWordsTitle">敏感詞設定</h3>
+              <span class="muted" id="blockedWordsCount">0 個</span>
+            </div>
+            <p class="muted blocked-words-lead">客服回覆若含有這些用詞就不能送出。可一次新增多個，用逗號或換行分隔。</p>
+            <div class="blocked-words-add">
+              <textarea class="input" id="blockedWordInput" rows="2" maxlength="400" placeholder="例如：自己去查, 煩不煩" aria-label="新增敏感詞"></textarea>
+              <button class="btn primary" id="addBlockedWord" type="button">新增</button>
+            </div>
+            <p class="desk-error" id="blockedWordsError" hidden></p>
+            <div class="blocked-word-chips" id="blockedWordChips"></div>
+          </section>
         </section>
 
         <section class="page" id="complaintsPage" hidden>
@@ -440,6 +456,7 @@
     </div>
   </div>
   <div id="toast" role="status" hidden></div>
+  <script src="blocked-words.js"></script>
   <script src="app.js"></script>
   <script src="layout.js"></script>
   <script src="nav-order.js"></script>

@@ -62,12 +62,35 @@ export default {
         }
         return json({ error: "找不到這個功能" }, 404, request);
       }
+      if (request.method === "GET" && url.pathname === "/api/blocked-words") {
+        return json({ words: await desk(env).blockedWordList() }, 200, request);
+      }
+      if (url.pathname === "/api/admin/blocked-words" || url.pathname.startsWith("/api/admin/blocked-words/")) {
+        if (me.role !== "admin") return json({ error: "只有管理員可以設定敏感詞" }, 403, request);
+        if (request.method === "GET" && url.pathname === "/api/admin/blocked-words") {
+          return json(await desk(env).listBlockedWords(), 200, request);
+        }
+        if (request.method === "POST" && url.pathname === "/api/admin/blocked-words") {
+          const body = await readJson(request);
+          return json(await desk(env).addBlockedWords(body.words ?? body.word ?? body.text ?? "", me.username), 200, request);
+        }
+        const blockedMatch = url.pathname.match(/^\/api\/admin\/blocked-words\/([^/]+)$/);
+        if (request.method === "DELETE" && (blockedMatch || url.pathname === "/api/admin/blocked-words")) {
+          let body = {};
+          if (!blockedMatch) {
+            try { body = await readJson(request); } catch { body = {}; }
+          }
+          const id = blockedMatch ? decodeURIComponent(blockedMatch[1]) : (body.id || body.word || url.searchParams.get("id") || url.searchParams.get("word") || "");
+          return json(await desk(env).deleteBlockedWord(id), 200, request);
+        }
+        return json({ error: "找不到這個功能" }, 404, request);
+      }
       if (url.pathname === "/api/users" || url.pathname.startsWith("/api/users/")) {
         if (me.role !== "admin") return json({ error: "只有管理員可以管理帳號" }, 403, request);
         if (request.method === "GET" && url.pathname === "/api/users") {
           return json({ users: await desk(env).listUsers() }, 200, request);
         }
-        const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(approve|disable|delete|roster|name))?$/);
+        const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)(?:\/(approve|disable|delete|roster|name|role))?$/);
         if (userMatch && request.method === "POST") {
           const username = decodeURIComponent(userMatch[1]);
           const action = userMatch[2] || (await readJson(request)).action;
@@ -82,6 +105,10 @@ export default {
             const body = await readJson(request);
             return json(await desk(env).setUserDisplayName(username, body.name ?? body.displayName ?? ""), 200, request);
           }
+          if (action === "role") {
+            const body = await readJson(request);
+            return json(await desk(env).setUserRole(username, body.role, body.supervisorCounties ?? body.counties ?? []), 200, request);
+          }
           return json({ error: "不支援的帳號操作" }, 400, request);
         }
         return json({ error: "找不到這個功能" }, 404, request);
@@ -92,17 +119,20 @@ export default {
           status: url.searchParams.get("status") || "",
           caseKind: url.searchParams.get("caseKind") || "",
           scope: url.searchParams.get("scope") || "",
-          threadId: url.searchParams.get("threadId") || ""
+          threadId: url.searchParams.get("threadId") || "",
+          user: me
         }), 200, request);
       }
       if (request.method === "POST" && url.pathname === "/api/repairs") {
         const body = await readJson(request);
         if (!body.threadId) return json({ error: "缺少 threadId" }, 400, request);
+        await desk(env).assertThreadAccess(body.threadId, me);
         return json(await desk(env).createRepairFromCaller(body.threadId, body, "staff", actorName(me, body.by)), 200, request);
       }
       const repairMatch = url.pathname.match(/^\/api\/repairs\/([^/]+)(?:\/(attachments))?$/);
       if (repairMatch) {
         const id = decodeURIComponent(repairMatch[1]);
+        await desk(env).assertRepairAccess(id, me);
         if (request.method === "GET" && !repairMatch[2]) return json(await desk(env).getRepair(id), 200, request);
         if (request.method === "POST" && !repairMatch[2]) {
           const body = await readJson(request);
@@ -116,15 +146,16 @@ export default {
 
       if (request.method === "GET" && url.pathname === "/api/notifications") {
         return json(await desk(env).listNotifications(me.username, {
-          unread: url.searchParams.get("unread") || ""
+          unread: url.searchParams.get("unread") || "",
+          user: me
         }), 200, request);
       }
       if (request.method === "POST" && url.pathname === "/api/notifications/read-all") {
-        return json(await desk(env).markAllNotificationsRead(me.username), 200, request);
+        return json(await desk(env).markAllNotificationsRead(me.username, me), 200, request);
       }
       const notificationMatch = url.pathname.match(/^\/api\/notifications\/([^/]+)\/read$/);
       if (notificationMatch && request.method === "POST") {
-        return json(await desk(env).markNotificationRead(decodeURIComponent(notificationMatch[1]), me.username), 200, request);
+        return json(await desk(env).markNotificationRead(decodeURIComponent(notificationMatch[1]), me.username, me), 200, request);
       }
 
       if (request.method === "GET" && url.pathname === "/api/complaints") {
@@ -132,12 +163,14 @@ export default {
           level: (url.searchParams.get("level") || "").toUpperCase(),
           status: url.searchParams.get("status") || "",
           scope: url.searchParams.get("scope") || "",
-          threadId: url.searchParams.get("threadId") || ""
+          threadId: url.searchParams.get("threadId") || "",
+          user: me
         }), 200, request);
       }
       const complaintMatch = url.pathname.match(/^\/api\/complaints\/([^/]+)(?:\/(delete))?$/);
       if (complaintMatch && request.method === "POST") {
         const id = decodeURIComponent(complaintMatch[1]);
+        await desk(env).assertComplaintAccess(id, me);
         if (complaintMatch[2] === "delete") {
           if (me.role !== "admin") return json({ error: "只有管理員可以刪除客訴紀錄" }, 403, request);
           return json(await desk(env).deleteComplaint(id), 200, request);
@@ -148,6 +181,7 @@ export default {
 
       const mediaMatch = url.pathname.match(/^\/api\/media\/([^/]+)$/);
       if (request.method === "GET" && mediaMatch) {
+        await desk(env).assertMediaAccess(decodeURIComponent(mediaMatch[1]), me);
         const media = await desk(env).getMediaFile(decodeURIComponent(mediaMatch[1]), url.searchParams.get("filename") || "");
         if (!media) return json({ error: "找不到這張圖片" }, 404, request);
         const download = url.searchParams.get("download") === "1";
@@ -173,11 +207,17 @@ export default {
         );
         data.webhookUrl = `${url.origin}/line/webhook`;
         data.user = me;
-        data.notificationUnread = await desk(env).notificationUnread(me.username);
+        data.notificationUnread = await desk(env).notificationUnread(me.username, me);
         return json(data, 200, request);
       }
       if (request.method === "GET" && url.pathname === "/api/roster") {
         return json(await desk(env).rosterInfo(me), 200, request);
+      }
+      if (request.method === "GET" && url.pathname === "/api/assignees") {
+        if (me.role !== "admin" && me.role !== "supervisor") {
+          return json({ error: "只有區域主管或管理員可以轉派案件" }, 403, request);
+        }
+        return json({ users: await desk(env).listAssignees() }, 200, request);
       }
       if (request.method === "POST" && url.pathname === "/api/demo/seed") {
         return json(await desk(env).seedDemo(), 200, request);
@@ -185,11 +225,14 @@ export default {
 
       const uploadStart = url.pathname.match(/^\/api\/threads\/([^/]+)\/uploads$/);
       if (uploadStart && request.method === "POST") {
+        const threadId = decodeURIComponent(uploadStart[1]);
+        await desk(env).assertThreadAccess(threadId, me);
         const body = await readJson(request);
-        return json(await desk(env).startOutboundUpload(decodeURIComponent(uploadStart[1]), body), 200, request);
+        return json(await desk(env).startOutboundUpload(threadId, body), 200, request);
       }
       const uploadChunk = url.pathname.match(/^\/api\/uploads\/([^/]+)\/chunks\/(\d+)$/);
       if (uploadChunk && request.method === "PUT") {
+        await desk(env).assertOutboundAccess(decodeURIComponent(uploadChunk[1]), me);
         const bytes = new Uint8Array(await request.arrayBuffer());
         if (bytes.byteLength > CHUNK_BYTES) return json({ error: "檔案分段超過大小限制" }, 400, request);
         return json(await desk(env).putOutboundChunk(decodeURIComponent(uploadChunk[1]), Number(uploadChunk[2]), bytes), 200, request);
@@ -197,6 +240,7 @@ export default {
       const uploadDone = url.pathname.match(/^\/api\/uploads\/([^/]+)\/(complete|delete)$/);
       if (uploadDone && request.method === "POST") {
         const id = decodeURIComponent(uploadDone[1]);
+        await desk(env).assertOutboundAccess(id, me);
         if (uploadDone[2] === "delete") return json(await desk(env).deleteOutboundUpload(id), 200, request);
         const body = await readJson(request);
         return json(await desk(env).completeOutboundUpload(id, body), 200, request);
@@ -206,6 +250,7 @@ export default {
       if (threadMatch) {
         const id = decodeURIComponent(threadMatch[1]);
         const action = threadMatch[2] || "";
+        await desk(env).assertThreadAccess(id, me);
         if (request.method === "GET" && !action) return json(await desk(env).getThread(id), 200, request);
         const body = request.method === "POST" ? await readJson(request) : {};
         if (request.method === "POST" && action === "read") return json(await desk(env).markRead(id), 200, request);
@@ -221,6 +266,12 @@ export default {
         if (request.method === "POST" && action === "sensitive") return json(await desk(env).setThreadSensitive(id, body), 200, request);
         if (request.method === "POST" && action === "meta") return json(await desk(env).updateMeta(id, body), 200, request);
         if (request.method === "POST" && action === "county") return json(await desk(env).setThreadCounty(id, body), 200, request);
+        if (request.method === "POST" && action === "reassign") {
+          if (me.role !== "admin" && me.role !== "supervisor") {
+            return json({ error: "只有區域主管或管理員可以轉派案件" }, 403, request);
+          }
+          return json(await desk(env).reassignThread(id, body.username || body.assignee, actorName(me, body.by)), 200, request);
+        }
         if (request.method === "POST" && action === "suggestion") return json(await desk(env).sendSuggestion(id, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "complaint") return json(await desk(env).setThreadComplaint(id, body, actorName(me, body.assignee)), 200, request);
         if (request.method === "POST" && action === "repair") return json(await desk(env).createRepairFromCaller(id, body, "staff", actorName(me, body.by || body.assignee)), 200, request);
@@ -232,6 +283,7 @@ export default {
       return json({ error: "找不到這個功能" }, 404, request);
     } catch (error) {
       const status = error.status || 500;
+      if (error.payload) return json(error.payload, status, request);
       const message = status === 500 ? "客服平台暫時無法處理這次操作" : error.message;
       return json({ error: message }, status, request);
     }
@@ -422,7 +474,7 @@ async function login(request, env) {
   } else {
     const result = await stub.verifyUser(username, password);
     if (result.ok) {
-      role = "user";
+      role = result.role || "staff";
       account = result.username;
     } else if (result.reason === "pending" || result.reason === "disabled") {
       // Correct password, but the account is not allowed in yet.
@@ -461,7 +513,8 @@ function actorName(me, fallback) {
   if (!me) return fallback;
   if (me.role === "admin") {
     const label = String(fallback || "").trim();
-    return label && label !== "客服" ? `${label}（admin）` : "admin";
+    if (me.username === "admin") return label && label !== "客服" ? `${label}（admin）` : "admin";
+    return me.displayName || me.username;
   }
   return me.displayName || me.username;
 }
@@ -592,7 +645,7 @@ function cors(request) {
   return {
     "Access-Control-Allow-Origin": origin || "*",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, HEAD, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
     "Access-Control-Expose-Headers": "Accept-Ranges, Content-Range, Content-Length, Content-Disposition",
     Vary: "Origin"
   };

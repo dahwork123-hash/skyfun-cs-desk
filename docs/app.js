@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "2026-12-31.1";
+const FRONTEND_VERSION = "2026-12-31.2";
 const PRODUCTION_API = "https://skyfun-cs-desk.jeff54317.workers.dev";
 const PRODUCTION_WORKER_HOST = "skyfun-cs-desk.jeff54317.workers.dev";
 
@@ -17,7 +17,8 @@ const state = {
   region: "all",
   viewReady: false,
   roster: { specialists: [], counties: [], rosterCounties: [] },
-  routing: { specialist: "", counties: [], onRoster: false, defaultView: "all" },
+  routing: { specialist: "", counties: [], onRoster: false, defaultView: "all", unmapped: false },
+  assignees: [],
   sort: "latest",
   query: "",
   threads: [],
@@ -51,7 +52,8 @@ const state = {
   repairCounts: {},
   repairStatus: "",
   repairKind: "",
-  notifications: []
+  notifications: [],
+  blockedWords: []
 };
 
 const $ = (id) => document.getElementById(id);
@@ -109,7 +111,12 @@ async function api(path, options = {}) {
     showLogin("登入已逾期，請重新進入");
     throw new Error("請重新登入");
   }
-  if (!response.ok) throw new Error(data.error || "連線失敗");
+  if (!response.ok) {
+    const error = new Error(data.error || "連線失敗");
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
   return data;
 }
 
@@ -232,6 +239,29 @@ function applyUser(user) {
 }
 
 const USER_STATUS = { pending: "待核准", approved: "已核准", disabled: "已停用" };
+const ROLE_LABELS = { staff: "區域客服", supervisor: "區域主管", admin: "管理員" };
+
+function roleLabel(role) {
+  return ROLE_LABELS[role] || ROLE_LABELS.staff;
+}
+
+function scopeHintText() {
+  if (!state.user || state.user.role === "admin") return "";
+  const counties = state.routing?.counties || [];
+  if (counties.length) return "";
+  if (state.user.role === "supervisor") {
+    return "您尚未被指定負責縣市，目前只能看到公共區與自己負責的對話。請聯絡管理員設定主管縣市。";
+  }
+  return "您尚未對應負責專員，目前只能看到公共區與自己負責的對話。請聯絡管理員完成專員對應。";
+}
+
+function renderScopeHint() {
+  const box = $("scopeHint");
+  if (!box) return;
+  const text = scopeHintText();
+  box.hidden = !text;
+  box.textContent = text;
+}
 
 async function loadUsers() {
   const box = $("usersTable");
@@ -243,15 +273,22 @@ async function loadUsers() {
       return;
     }
     const specialists = state.roster.specialists || [];
-    box.innerHTML = `<table class="account-table"><thead><tr><th>帳號</th><th>姓名</th><th>負責專員</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
+    const counties = state.roster.counties || [];
+    box.innerHTML = `<table class="account-table"><thead><tr><th>帳號</th><th>姓名</th><th>角色</th><th>負責專員</th><th>主管縣市</th><th>狀態</th><th>註冊時間</th><th>操作</th></tr></thead><tbody>${users.map((u) => `<tr>
       <td>${esc(u.username)}</td>
       <td><div class="name-edit">
         <input class="input name-input" data-name-user="${esc(u.username)}" maxlength="30" value="${esc(u.displayName || "")}" aria-label="編輯姓名">
         <button class="btn ghost btn-sm" type="button" data-save-name="${esc(u.username)}">儲存</button>
       </div></td>
+      <td><select data-role-user="${esc(u.username)}" aria-label="設定角色">
+        ${["staff", "supervisor", "admin"].map((role) => `<option value="${role}" ${role === (u.role || "staff") ? "selected" : ""}>${ROLE_LABELS[role]}</option>`).join("")}
+      </select></td>
       <td><select data-roster-user="${esc(u.username)}" aria-label="設定負責專員">
         <option value="">未指定</option>
         ${specialists.map((item) => `<option value="${esc(item.name)}" ${item.name === (u.specialist || u.resolvedSpecialist) ? "selected" : ""}>${esc(item.name)}</option>`).join("")}
+      </select></td>
+      <td><select class="county-multi" data-counties-user="${esc(u.username)}" multiple aria-label="設定主管縣市" ${u.role === "supervisor" ? "" : "disabled"}>
+        ${counties.map((county) => `<option value="${esc(county)}" ${(u.supervisorCounties || []).includes(county) ? "selected" : ""}>${esc(county)}</option>`).join("")}
       </select></td>
       <td>${esc(USER_STATUS[u.status] || u.status)}</td>
       <td>${esc(new Date(u.createdAt).toLocaleString("zh-TW", { hour12: false }))}</td>
@@ -262,6 +299,63 @@ async function loadUsers() {
       </div></td></tr>`).join("")}</tbody></table>`;
   } catch (error) {
     box.innerHTML = `<div class="accounts-empty">${esc(error.message)}</div>`;
+  }
+}
+
+function renderBlockedWordChips(items) {
+  const chips = $("blockedWordChips");
+  const count = $("blockedWordsCount");
+  if (!chips || !count) return;
+  const list = items || [];
+  count.textContent = `${list.length} 個`;
+  state.blockedWords = list.map((item) => item.word || item);
+  if (!list.length) {
+    chips.innerHTML = `<div class="blocked-words-empty">目前沒有敏感詞</div>`;
+    return;
+  }
+  chips.innerHTML = list.map((item) => `<span class="blocked-word-chip">${esc(item.word)}<button type="button" data-blocked-id="${esc(item.id)}" aria-label="刪除 ${esc(item.word)}">×</button></span>`).join("");
+}
+
+async function loadBlockedWordsAdmin() {
+  const errorBox = $("blockedWordsError");
+  if (errorBox) {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+  }
+  try {
+    const data = await api("/api/admin/blocked-words");
+    renderBlockedWordChips(data.items || []);
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+    }
+  }
+}
+
+async function addBlockedWordsFromInput() {
+  const input = $("blockedWordInput");
+  const errorBox = $("blockedWordsError");
+  const text = input?.value || "";
+  if (errorBox) {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+  }
+  try {
+    const data = await api("/api/admin/blocked-words", {
+      method: "POST",
+      body: JSON.stringify({ text })
+    });
+    if (input) input.value = "";
+    renderBlockedWordChips(data.items || []);
+    toast(data.added?.length ? `已新增 ${data.added.length} 個敏感詞` : "這些敏感詞已經在清單裡");
+  } catch (error) {
+    if (errorBox) {
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+    } else {
+      toast(error.message);
+    }
   }
 }
 
@@ -291,7 +385,7 @@ function subtitleCopy() {
   if (state.status === "human") {
     return state.scope === "業務件"
       ? "房東、房客與新客戶的業務件轉人工對話；由業務人員依區域分流回應"
-      : "房東、房客與新客戶的公司件轉人工對話；所有客服皆可看到，並依區域分流回應";
+      : "房東、房客與新客戶的公司件轉人工對話；依角色與負責區域分流回應";
   }
   return "目前查看正在由 AI 自動回答與引導的對話";
 }
@@ -348,7 +442,9 @@ function fillRegionSwitch() {
   const select = $("region");
   if (!select) return;
   const current = state.region;
-  const counties = state.roster.rosterCounties || [];
+  const rosterCounties = state.roster.rosterCounties || [];
+  const allowed = state.user?.role === "admin" ? rosterCounties : (state.routing?.counties || []).filter((county) => rosterCounties.includes(county) || (state.routing?.counties || []).includes(county));
+  const counties = state.user?.role === "admin" ? rosterCounties : [...new Set(allowed)];
   select.innerHTML = [
     `<option value="mine">我的區域</option>`,
     `<option value="public">公共區</option>`,
@@ -451,6 +547,7 @@ function renderChat() {
     send.disabled = true;
     $("attachBtn").disabled = true;
     renderAttachPreview();
+    syncBlockedComposer();
     renderDetail(null);
     return;
   }
@@ -481,6 +578,7 @@ function renderChat() {
   send.disabled = state.sending;
   $("attachBtn").disabled = state.sending;
   renderAttachPreview();
+  syncBlockedComposer();
   renderDetail(thread);
 }
 
@@ -577,6 +675,7 @@ function renderDetail(thread) {
         <label class="field">服務區域<select data-meta="region">${options(["未分區", "北區", "中區", "南區"], thread.region)}</select></label>
         <label class="field">身分<select data-meta="audience">${options(["未綁定", "房東", "房客", "新客戶"], thread.audience)}</select></label>
         <label class="field">資料範圍<select data-meta="scope">${options(["公司件", "業務件"], thread.scope)}</select></label>
+        ${state.user?.canReassign || state.user?.role === "admin" || state.user?.role === "supervisor" ? `<label class="field">轉派負責人<select id="reassignSelect" aria-label="轉派負責人"><option value="">選擇帳號…</option>${(state.assignees || []).map((item) => `<option value="${esc(item.username)}">${esc(item.displayName)}（${esc(roleLabel(item.role))}）</option>`).join("")}</select></label>` : ""}
       </div>
     </div>
     <div class="card complaint-detail">
@@ -650,7 +749,7 @@ function renderDashboard() {
   const landlord = mine.filter((thread) => thread.audience === "房東").length;
   const tenant = mine.filter((thread) => thread.audience === "房客").length;
   const region = mine.find((thread) => thread.region)?.region || "未分區";
-  const role = state.user?.role === "admin" ? "系統管理者" : "客服部";
+  const role = roleLabel(state.user?.role);
   const title = state.user?.role === "admin" ? "客服營運總覽" : "我的客服工作";
   const label = monthLabel(state.dashboardMonth);
   $("dashboardPage").innerHTML = `
@@ -727,12 +826,14 @@ async function refresh() {
     state.notificationUnread = Number(data.notificationUnread) || 0;
     state.roster = data.roster || state.roster;
     state.routing = data.routing || data.user?.routing || state.routing;
+    if (Array.isArray(data.blockedWords)) state.blockedWords = data.blockedWords;
     if (!state.viewReady) {
       state.region = state.routing.defaultView || "all";
       state.viewReady = true;
     }
     fillRegionSwitch();
     if (data.user) applyUser(data.user);
+    renderScopeHint();
     renderCounts();
     renderNotificationBadge();
     renderList();
@@ -751,6 +852,14 @@ async function refresh() {
 
 async function openThread(id, resetDraft) {
   state.selectedId = id;
+  if ((state.user?.role === "admin" || state.user?.role === "supervisor") && !state.assignees.length) {
+    try {
+      const listed = await api("/api/assignees");
+      state.assignees = listed.users || [];
+    } catch {
+      state.assignees = [];
+    }
+  }
   state.detail = await api(`/api/threads/${encodeURIComponent(id)}`);
   await api(`/api/threads/${encodeURIComponent(id)}/read`, { method: "POST", body: "{}" });
   const listed = state.threads.find((thread) => thread.id === id);
@@ -866,16 +975,57 @@ $("registerForm").addEventListener("submit", async (event) => {
   }
 });
 
-$("reloadUsers").addEventListener("click", () => loadUsers());
-$("usersTable").addEventListener("change", async (event) => {
-  const select = event.target.closest("select[data-roster-user]");
-  if (!select) return;
+$("reloadUsers").addEventListener("click", () => {
+  loadUsers();
+  loadBlockedWordsAdmin();
+});
+$("addBlockedWord")?.addEventListener("click", () => addBlockedWordsFromInput());
+$("blockedWordInput")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    addBlockedWordsFromInput();
+  }
+});
+$("blockedWordChips")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-blocked-id]");
+  if (!button) return;
   try {
-    await api(`/api/users/${encodeURIComponent(select.dataset.rosterUser)}/roster`, {
+    const data = await api(`/api/admin/blocked-words/${encodeURIComponent(button.dataset.blockedId)}`, { method: "DELETE" });
+    renderBlockedWordChips(data.items || []);
+    toast("已刪除敏感詞");
+  } catch (error) {
+    toast(error.message);
+  }
+});
+$("usersTable").addEventListener("change", async (event) => {
+  const roster = event.target.closest("select[data-roster-user]");
+  if (roster) {
+    try {
+      await api(`/api/users/${encodeURIComponent(roster.dataset.rosterUser)}/roster`, {
+        method: "POST",
+        body: JSON.stringify({ specialist: roster.value })
+      });
+      toast(roster.value ? `已指定 ${roster.value}` : "已取消專員對應");
+      await loadUsers();
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
+  const roleSelect = event.target.closest("select[data-role-user]");
+  const countySelect = event.target.closest("select[data-counties-user]");
+  if (!roleSelect && !countySelect) return;
+  const username = (roleSelect || countySelect).dataset.roleUser || countySelect.dataset.countiesUser;
+  const roleNode = $("usersTable").querySelector(`select[data-role-user="${CSS.escape(username)}"]`);
+  const countiesNode = $("usersTable").querySelector(`select[data-counties-user="${CSS.escape(username)}"]`);
+  const role = roleNode?.value || "staff";
+  const supervisorCounties = [...(countiesNode?.selectedOptions || [])].map((option) => option.value);
+  try {
+    await api(`/api/users/${encodeURIComponent(username)}/role`, {
       method: "POST",
-      body: JSON.stringify({ specialist: select.value })
+      body: JSON.stringify({ role, supervisorCounties })
     });
-    toast(select.value ? `已指定 ${select.value}` : "已取消專員對應");
+    toast(`已更新為${roleLabel(role)}`);
     await loadUsers();
   } catch (error) {
     toast(error.message);
@@ -994,17 +1144,13 @@ function matchesCollectionFacets(row) {
 }
 
 async function loadArrears() {
-  if (state.arrears) return state.arrears;
-  const response = await fetch("data/arrears.json");
-  if (!response.ok) throw new Error("催收資料載入失敗");
-  state.arrears = await response.json();
   return state.arrears;
 }
 
 function renderCollection() {
   const box = $("collectionBody");
   if (!state.arrears) {
-    box.innerHTML = `<tr><td colspan="12">催收資料載入中…</td></tr>`;
+    box.innerHTML = `<tr><td colspan="12">催收資料改為登入後由後端提供（建置中）</td></tr>`;
     return;
   }
   renderCollectionFilters();
@@ -1128,7 +1274,10 @@ $("nav").addEventListener("click", (event) => {
   if (dashboard) renderDashboard();
   if (collection) loadArrears().then(renderCollection).catch((error) => { $("collectionBody").innerHTML = `<tr><td colspan="12">${esc(error.message)}</td></tr>`; });
   if (knowledge) openKnowledgePage();
-  if (accounts) loadUsers();
+  if (accounts) {
+    loadUsers();
+    loadBlockedWordsAdmin();
+  }
   if (complaints) loadComplaints();
   if (repairs) loadRepairs();
   if (notifications) loadNotifications();
@@ -1432,10 +1581,56 @@ async function uploadAttachment(threadId, item) {
   });
 }
 
+function currentBlockedMatches(text) {
+  return window.BlockedWords?.findBlockedWords(text, state.blockedWords) || [];
+}
+
+function showBlockedHint(words) {
+  const hint = $("blockedHint");
+  const preview = $("blockedPreview");
+  const draft = $("draft");
+  if (!hint || !preview || !draft) return;
+  if (!words.length) {
+    hint.hidden = true;
+    hint.textContent = "";
+    preview.hidden = true;
+    preview.innerHTML = "";
+    draft.classList.remove("is-blocked");
+    return;
+  }
+  hint.hidden = false;
+  hint.textContent = window.BlockedWords.blockedHintText(words);
+  preview.hidden = false;
+  preview.innerHTML = window.BlockedWords.highlightBlockedHtml(draft.value, words);
+  draft.classList.add("is-blocked");
+}
+
+function syncBlockedComposer() {
+  const draft = $("draft");
+  const send = $("send");
+  if (!draft || !send) return [];
+  const words = currentBlockedMatches(draft.value);
+  showBlockedHint(words);
+  if (!draft.disabled) send.disabled = state.sending || words.length > 0;
+  return words;
+}
+
+function handleBlockedSendError(error) {
+  if (error?.status === 422 && error.data?.error === "blocked_words") {
+    const words = Array.isArray(error.data.words) ? error.data.words : [];
+    showBlockedHint(words);
+    if ($("send") && !$("draft")?.disabled) $("send").disabled = true;
+    return true;
+  }
+  return false;
+}
+
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = $("draft").value.trim();
   if ((!text && !state.attachment) || !state.selectedId || state.sending) return;
+  const blocked = syncBlockedComposer();
+  if (blocked.length) return;
   state.sending = true;
   $("send").disabled = true;
   $("attachBtn").disabled = true;
@@ -1451,15 +1646,16 @@ $("composer").addEventListener("submit", async (event) => {
     });
     $("draft").value = "";
     clearAttachment();
+    showBlockedHint([]);
     await refresh();
     await openThread(state.selectedId, false);
     toast(result.mode === "demo" ? "已記入對話。目前是本地示範，尚未送到 LINE。" : "已送到官方帳號");
   } catch (error) {
-    toast(error.message);
+    if (!handleBlockedSendError(error)) toast(error.message);
   } finally {
     state.sending = false;
-    $("send").disabled = false;
     $("attachBtn").disabled = !state.selectedId;
+    syncBlockedComposer();
   }
 });
 
@@ -1491,6 +1687,7 @@ $("draft").addEventListener("paste", (event) => {
   prepareAttachment(file).catch((error) => toast(error.message));
 });
 
+$("draft").addEventListener("input", () => syncBlockedComposer());
 $("draft").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -1505,15 +1702,31 @@ $("messages").addEventListener("click", async (event) => {
     return;
   }
   if (event.target.id !== "useSuggestion" || !state.selectedId) return;
+  const suggestion = state.detail?.thread?.suggestedReply || "";
+  const blocked = currentBlockedMatches(suggestion);
+  if (blocked.length) {
+    showBlockedHint(blocked);
+    toast(window.BlockedWords.blockedHintText(blocked));
+    return;
+  }
   try {
     await act(`/api/threads/${encodeURIComponent(state.selectedId)}/suggestion`, { assignee: agentName() });
     toast("草稿已送到官方帳號");
   } catch (error) {
-    toast(error.message);
+    if (!handleBlockedSendError(error)) toast(error.message);
   }
 });
 
 $("detail").addEventListener("change", async (event) => {
+  if (event.target.id === "reassignSelect" && state.selectedId && event.target.value) {
+    try {
+      await act(`/api/threads/${encodeURIComponent(state.selectedId)}/reassign`, { username: event.target.value });
+      toast("已轉派案件");
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
   if (event.target.id === "sensitiveToggle" && state.selectedId) {
     try {
       await act(`/api/threads/${encodeURIComponent(state.selectedId)}/sensitive`, { sensitive: event.target.checked });

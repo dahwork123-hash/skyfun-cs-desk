@@ -154,3 +154,74 @@ export function threadInView(thread, view, staff, user) {
 export function filterThreadsForView(threads, view, staff, user) {
   return (threads || []).filter((thread) => threadInView(thread, view, staff, user));
 }
+
+export const ACCOUNT_ROLES = ["staff", "supervisor", "admin"];
+
+export const ROLE_LABELS = {
+  staff: "區域客服",
+  supervisor: "區域主管",
+  admin: "管理員"
+};
+
+export function normalizeAccountRole(role) {
+  const value = String(role || "").trim();
+  if (value === "admin") return "admin";
+  if (value === "supervisor") return "supervisor";
+  return "staff";
+}
+
+export function parseCountyList(value) {
+  let items = value;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (!text) return [];
+    try {
+      items = JSON.parse(text);
+    } catch {
+      items = text.split(/[,，]/);
+    }
+  }
+  if (!Array.isArray(items)) return [];
+  const out = [];
+  for (const item of items) {
+    const county = parseCounty(item);
+    if (county && TAIWAN_COUNTIES.includes(county) && !out.includes(county)) out.push(county);
+  }
+  return out;
+}
+
+export function accessForUser(user, routing) {
+  const role = normalizeAccountRole(user?.role);
+  if (role === "admin") {
+    return { role, counties: [...TAIWAN_COUNTIES], unrestricted: true, unmapped: false };
+  }
+  const counties = role === "supervisor"
+    ? parseCountyList(user?.supervisorCounties ?? routing?.supervisorCounties ?? routing?.counties)
+    : [...(routing?.counties || [])];
+  return {
+    role,
+    counties,
+    unrestricted: false,
+    unmapped: counties.length === 0
+  };
+}
+
+export function threadAllowed(thread, user, routing) {
+  if (!user) return true;
+  const access = accessForUser(user, routing);
+  if (access.unrestricted) return true;
+  const county = threadCounty(thread);
+  if (isPublicCounty(county)) return true;
+  if (ownerMatchesStaff(threadOwner(thread), routing, user)) return true;
+  return access.counties.includes(county);
+}
+
+export function filterThreadsForAccess(threads, user, routing) {
+  if (!user) return threads || [];
+  return (threads || []).filter((thread) => threadAllowed(thread, user, routing));
+}
+
+export function canReassignThreads(user) {
+  const role = normalizeAccountRole(user?.role);
+  return role === "admin" || role === "supervisor";
+}
